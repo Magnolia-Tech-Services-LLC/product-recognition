@@ -1031,7 +1031,7 @@ function pr_bag_service_problem(int $status): string
  * 7.7 KB in the service (a 768-float vector and a 1152-float histogram, float32), and the service keeps the
  * last two candidate lists, so 30,000 competitors is about 7 MB per request and about 460 MB held there.
  * Below the cap nothing changes. Above it the pool is cut to competitors that share a product or colorway
- * with a seed (the only ones that set a seed's margin by product, or that rival its colorway), and if that
+ * with a seed or have no known product (the service counts those as rivals for any query; the only others that set a seed's margin by product, or rival its colorway), and if that
  * is still over the cap the lowest resource ids are kept, with a log line.
  */
 const PR_BAG_COMPETITOR_CAP = 30000;
@@ -1056,7 +1056,7 @@ function pr_bag_trim_competitors(array $competitors, array $seeds = [], int $cap
             $products[(int)$seed['product']] = true;
             $colorways[(int)$seed['colorway']] = true;
         }
-        $competitors = array_values(array_filter($competitors, static fn(array $c): bool => isset($products[(int)$c['product']]) || isset($colorways[(int)$c['colorway']])));
+        $competitors = array_values(array_filter($competitors, static fn(array $c): bool => (int)$c['product'] === 0 || isset($products[(int)$c['product']]) || isset($colorways[(int)$c['colorway']])));
     }
     $related = count($competitors);
     if ($related > $cap) {

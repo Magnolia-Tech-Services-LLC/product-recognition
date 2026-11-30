@@ -540,6 +540,7 @@ def _cached_entry(key):
         if time.time() - entry["at"] >= _CAND_TTL:
             del _cand_cache[key]
             return None
+        entry["at"] = time.time()      # a run in progress keeps its entry; the TTL counts idle time
         return entry
 
 
@@ -582,26 +583,29 @@ def match_bags(payload: dict = Body(...)):
     mix = float(payload.get("mix", bag_features.MIX))
     near_copy = payload.get("near_copy")
     near_copy = None if near_copy is None else float(near_copy)
+    entry = _cached_entry(cand_key) if cand_key else None
+    built = entry["built"] if entry is not None and entry["db"] == db_name else None
     try:
         wanted = {}
-        for row in queries + candidates:
+        for row in (queries if built is not None else queries + candidates):
             wanted[(int(row["resource"]), int(row["region_index"]))] = str(row.get("checksum") or "")
     except (KeyError, TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Malformed queries or candidates")
-    entry = _cached_entry(cand_key) if cand_key else None
-    built = entry["built"] if entry is not None and entry["db"] == db_name else None
     # The MySQL reads run outside _torch_lock (no torch, so they cannot overlap the GPU work that the lock
     # protects) and a slow read no longer stalls /segment and /identify. Only the matrix work holds it.
     if built is None:
         features = _load_cutout_features(db_name, wanted)
         cands = _build_candidates(candidates, features)
-        built = (cands, bag_features.stack_candidates(cands) if cands else None)
+        stack = bag_features.stack_candidates(cands) if cands else None
+        for c in cands:   # the stack holds the vectors now; a second copy per candidate would double the memory
+            c.pop("dino", None)
+            c.pop("hist", None)
+        built = (cands, stack)
         if entry is not None:
             with _cand_cache_lock:
                 entry["built"], entry["db"] = built, db_name
     else:
-        qwanted = {(int(r["resource"]), int(r["region_index"])): str(r.get("checksum") or "") for r in queries}
-        features = _load_cutout_features(db_name, qwanted)
+        features = _load_cutout_features(db_name, wanted)
     # Under the lock: this must not overlap /segment or /vector (the 6 GB cap).
     with _torch_lock:
         return _match_bags_locked(queries, candidates, features, built, mix, near_copy)
