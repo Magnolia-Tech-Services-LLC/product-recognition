@@ -867,6 +867,10 @@ pr_check("forms: the panel's bag Accept and Reject carry the action in a hidden 
          !preg_match('/<button[^>]*name="action"[^>]*value="bag_/', $bag_view)
          && str_contains($bag_view, "'bag_accept' => 'product_recognition_accept'")
          && preg_match('/<input type="hidden" name="action" value="<\?php echo escape\(\$bag_action\)/', $bag_view) === 1);
+pr_check("forms: no panel form names a submit button action, and suggestion Accept and Reject carry it in a hidden field (#36)",
+         !preg_match('/<button[^>]*name="action"/', $bag_view)
+         && str_contains($bag_view, "['accept' => 'product_recognition_accept', 'reject' => 'product_recognition_reject']")
+         && preg_match_all('/<input type="hidden" name="action" value="<\\?php echo escape\\(\\$pr_action\\)/', $bag_view) === 2);
 pr_check("forms: the panel's Apply form does not carry a seed (only the Save as seed bag form carries the file checksum and box)",
          preg_match('/pr_catalog_apply.*?name="model_text"/s', $bag_view, $bag_apply_form) === 1
          && !str_contains($bag_apply_form[0], 'name="file_checksum"') && !str_contains($bag_apply_form[0], 'name="bbox"')
