@@ -752,6 +752,48 @@ function pr_stored_region_count(int $ref): int
     return count(pr_decode_bboxes((string)$row[0]['bbox']));
 }
 
+/**
+ * Which open suggestion a panel row shows. $open is the resource's open rows, best first, each
+ * with region_index (null = whole-image, written before regions were keyed) and has_name
+ * (the resource already carries a product Name).
+ *
+ * A row written from this region's crop wins and stays visible whatever the other bags have
+ * been named. A whole-image row keeps the old rule: shown only while the resource has no Name.
+ *
+ * @param list<array{region_index:mixed,has_name:mixed}> $open
+ * @return array<string,mixed>|null
+ */
+function pr_panel_open_for_region(array $open, int $region): ?array
+{
+    foreach ($open as $row) {
+        if ($row['region_index'] !== null && (int)$row['region_index'] === $region) {
+            return $row;
+        }
+    }
+    foreach ($open as $row) {
+        if ($row['region_index'] === null && !(int)$row['has_name']) {
+            return $row;
+        }
+    }
+    return null;
+}
+
+/**
+ * The WHERE tail that closes an accepted suggestion's open siblings, or null for none.
+ * Crop-keyed row: only that region's open rows (other bags' stay open). Whole-image row:
+ * every open row when the photo has one bag, none on a multi-bag photo (the old stopgap,
+ * since those rows cannot be told apart).
+ *
+ * @return array{0:string,1:list<mixed>}|null SQL after "WHERE resource = ? AND state = 'open'" and its ps_query params
+ */
+function pr_supersede_scope(?int $region_index, bool $multi): ?array
+{
+    if ($region_index !== null) {
+        return [' AND region_index = ?', ['i', $region_index]];
+    }
+    return $multi ? null : ['', []];
+}
+
 function pr_cached_regions(int $ref): array
 {
     $resource = get_resource_data($ref);
@@ -1204,29 +1246,24 @@ function pr_view_product_rows(int $resource): array
         ? implode(', ', pr_field_leaf_names($resource, $colorway_field))
         : '';
 
+    # Every open row, with the crop it came from (region_index, NULL = whole-image) and whether
+    # the resource already has a Name. Which row a panel row shows is pr_panel_open_for_region().
     $open = ps_query(
-        "SELECT s.ref, s.confidence, n.name AS model_name
+        "SELECT s.ref, s.confidence, s.region_index, n.name AS model_name,
+                EXISTS (
+                  SELECT 1 FROM resource_node rn
+                    JOIN node mn ON mn.ref = rn.node AND mn.resource_type_field = ?
+                   WHERE rn.resource = s.resource) AS has_name
            FROM product_suggestion s
            JOIN node n ON n.ref = s.model_node
           WHERE s.resource = ? AND s.state = 'open'
-            AND NOT EXISTS (
-                  SELECT 1 FROM resource_node rn
-                    JOIN node mn ON mn.ref = rn.node AND mn.resource_type_field = ?
-                   WHERE rn.resource = s.resource)
           ORDER BY s.rank_order ASC, s.confidence DESC",
-        ['i', $resource, 'i', $product_recognition_field]
+        ['i', $product_recognition_field, 'i', $resource]
     );
 
     $catalog = pr_catalog_picker_rows();
     $model_leaves = pr_field_leaf_names($resource, (int)$product_recognition_field);
-    $model = pr_primary_tagged_model($model_leaves, $catalog);
-    $suggestion = 0;
-    $confidence = null;
-    if ($open !== []) {
-        $model = (string)$open[0]['model_name'];
-        $suggestion = (int)$open[0]['ref'];
-        $confidence = (float)$open[0]['confidence'];
-    }
+    $tagged_model = pr_primary_tagged_model($model_leaves, $catalog);
 
     $leaves = pr_leaf_models();
     # Multi-instance frames (3022: two bags) must identify each crop on its own.
@@ -1236,6 +1273,10 @@ function pr_view_product_rows(int $resource): array
         : $model_leaves;
     $out = [];
     foreach ($boxes as $i => $_bbox) {
+        $pick = pr_panel_open_for_region($open, (int)$i);
+        $model = $pick !== null ? (string)$pick['model_name'] : $tagged_model;
+        $suggestion = $pick !== null ? (int)$pick['ref'] : 0;
+        $confidence = $pick !== null ? (float)$pick['confidence'] : null;
         if ($fallback) {
             $out[] = [
                 'region' => 0,

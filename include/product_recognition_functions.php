@@ -1777,6 +1777,124 @@ function pr_classify(int $limit, bool $dry_run = false): array
     if (!$dry_run) {
         set_sysvar('product_recognition_classify_position', (string)$stats['last']);
     }
+    $stats['regions'] = pr_classify_regions($limit, $dry_run);
+    return $stats;
+}
+
+/**
+ * Per-bag suggestions for multi-bag photos. The whole-image pass above skips them (one vector
+ * cannot name two bags); here each stored crop is identified on its own and its candidates
+ * are written with that crop's region_index. Suggestions only: nothing is auto-applied, a
+ * person accepts each bag. A region that already has any suggestion row (open, accepted,
+ * rejected, superseded) is left alone, so a night never re-suggests what was decided.
+ *
+ * @return array{considered:int,regions:int,suggested:int,skipped_low_similarity:int,no_candidates:int,skipped_rejected:int,resumed_from:int,last:int}
+ */
+function pr_classify_regions(int $limit, bool $dry_run = false): array
+{
+    global $product_recognition_space, $product_recognition_k, $product_recognition_min_similarity;
+
+    $stats = ['considered' => 0, 'regions' => 0, 'suggested' => 0, 'skipped_low_similarity' => 0,
+              'no_candidates' => 0, 'skipped_rejected' => 0, 'resumed_from' => 0, 'last' => 0];
+    if ($limit <= 0) {
+        return $stats;
+    }
+
+    $sql = "SELECT pr.resource
+              FROM product_region pr
+              JOIN resource r ON r.ref = pr.resource AND r.archive >= 0
+             WHERE pr.resource > ? AND pr.bbox LIKE '%],[%'
+             ORDER BY pr.resource
+             LIMIT ?";
+    $resumed_from = (int)get_sysvar('product_recognition_classify_regions_position', 0);
+    $candidates = ps_query($sql, array("i", $resumed_from, "i", $limit));
+    if ($candidates === [] && $resumed_from > 0) {
+        $resumed_from = 0;
+        $candidates = ps_query($sql, array("i", 0, "i", $limit));
+    }
+    $stats['resumed_from'] = $stats['last'] = $resumed_from;
+
+    foreach ($candidates as $row) {
+        $resource = (int)$row['resource'];
+        $stats['considered']++;
+        $stats['last'] = $resource;
+
+        # Stamp-checked: a re-cut photo's old rows describe a different set of crops.
+        $boxes = pr_cached_regions($resource);
+        $data = get_resource_data($resource);
+        if (count($boxes) < 2 || $data === false) {
+            continue;
+        }
+        $checksum = (string)$data['file_checksum'];
+
+        foreach (array_keys($boxes) as $i) {
+            $i = (int)$i;
+            $seen = (int)ps_value(
+                "SELECT COUNT(*) AS value FROM product_suggestion WHERE resource = ? AND region_index = ?",
+                array("i", $resource, "i", $i),
+                0
+            );
+            $mask = pr_mask_file($resource, $checksum, $i);
+            if ($seen > 0 || !is_file($mask)) {
+                continue;
+            }
+            $stats['regions']++;
+            $result = pr_service_post('/identify', [
+                'db' => $GLOBALS['mysql_db'],
+                'space' => $product_recognition_space,
+                'resource' => $resource,
+                'k' => (int)$product_recognition_k,
+                'top_n' => 3,
+            ], $mask);
+            if ($result === null) {
+                throw new RuntimeException("classification: vector service did not answer");
+            }
+            if (empty($result['candidates'])) {
+                $stats['no_candidates']++;
+                continue;
+            }
+            if ((float)$result['top_similarity'] < (float)$product_recognition_min_similarity) {
+                $stats['skipped_low_similarity']++;
+                continue;
+            }
+            $rejected = [];
+            foreach (ps_query(
+                "SELECT model_node FROM product_suggestion
+                  WHERE resource = ? AND state = 'rejected' AND (region_index IS NULL OR region_index = ?)",
+                array("i", $resource, "i", $i)) as $r) {
+                $rejected[(int)$r['model_node']] = true;
+            }
+            $rank = 0;
+            foreach ($result['candidates'] as $candidate) {
+                $candidate_node = (int)$candidate['model_node'];
+                if (isset($rejected[$candidate_node])) {
+                    $stats['skipped_rejected']++;
+                    continue;
+                }
+                if (!pr_is_leaf_model($candidate_node)) {
+                    continue;
+                }
+                $rank++;
+                if (!$dry_run) {
+                    ps_query(
+                        "INSERT INTO product_suggestion
+                            (resource, model_node, confidence, top_similarity, top_reference, rank_order, state, region_index)
+                         VALUES (?,?,?,?,?,?,'open',?)",
+                        array("i", $resource, "i", $candidate_node,
+                              "d", (float)$candidate['confidence'], "d", (float)$result['top_similarity'],
+                              "i", (int)($candidate['top_reference'] ?? $result['top_reference']),
+                              "i", $rank, "i", $i)
+                    );
+                }
+            }
+            if ($rank > 0) {
+                $stats['suggested']++;
+            }
+        }
+    }
+    if (!$dry_run) {
+        set_sysvar('product_recognition_classify_regions_position', (string)$stats['last']);
+    }
     return $stats;
 }
 
@@ -2156,14 +2274,18 @@ function pr_accept_suggestion(int $suggestion, int $user): string
     if (sql_affected_rows() !== 1) {
         return 'gone';
     }
-    # Suggestions are whole-image candidates with no crop column, so on a multi-bag
-    # photo the siblings cannot be told apart from the other bag's candidates. Leave
-    # them open there; a per-crop supersede needs a region column on product_suggestion.
-    if (!$multi) {
+    # Close this candidate's siblings. A crop-keyed row closes only its own region's open
+    # rows; a whole-image row on a multi-bag photo closes none (it cannot be told apart from
+    # the other bags' candidates).
+    $scope = pr_supersede_scope(
+        $row['region_index'] === null ? null : (int)$row['region_index'],
+        $multi
+    );
+    if ($scope !== null) {
         ps_query(
             "UPDATE product_suggestion SET state = 'superseded', decided_by = ?, decided_at = NOW()
-              WHERE resource = ? AND state = 'open'",
-            array("i", $user, "i", $resource)
+              WHERE resource = ? AND state = 'open'" . $scope[0],
+            array_merge(array("i", $user, "i", $resource), $scope[1])
         );
     }
 
