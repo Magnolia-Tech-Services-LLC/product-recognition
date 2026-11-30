@@ -486,11 +486,22 @@ switch ($mode) {
             fwrite(STDERR, "Usage: --regions --resource=N [--resource=M ...]\n");
             exit(1);
         }
-        foreach ($refs as $ref) {
+        $run = pr_regions_run($refs, function (int $ref, ?string &$error): array {
             ps_query('DELETE FROM product_region WHERE resource = ?', ['i', $ref]);
             pr_purge_masks($ref);
-            $boxes = pr_ensure_regions($ref);
+            return pr_ensure_regions($ref, $error);
+        }, function (int $ref, ?array $boxes, ?string $error): void {
+            if ($error !== null) {
+                printf("%d\tskipped\t%s\n", $ref, $error);
+                return;
+            }
             printf("%d\tregions=%d\t%s\n", $ref, count($boxes), $boxes === [] ? '(none)' : json_encode($boxes));
+        });
+        fwrite(STDERR, sprintf("Regions: %d done, %d skipped (unreadable)\n", $run['done'], $run['skipped']));
+        if ($run['stopped']) {
+            fwrite(STDERR, sprintf("product_recognition: %d photos in a row could not be read (last %d); stopped with %d not tried. Check the preview storage.\n",
+                PR_REGIONS_MAX_READ_ERRORS, $run['last'], $run['remaining']));
+            exit(1);
         }
         break;
 
