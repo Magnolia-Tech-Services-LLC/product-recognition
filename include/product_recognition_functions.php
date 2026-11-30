@@ -2376,17 +2376,6 @@ function pr_with_lock(callable $fn): array
     }
 }
 
-function pr_cron_interval_seconds(): int
-{
-    return 20 * 3600;
-}
-
-function pr_cron_due(): bool
-{
-    $last = (int)get_sysvar('product_recognition_last_run', 0);
-    return $last <= 0 || (time() - $last) >= pr_cron_interval_seconds();
-}
-
 /**
  * The nightly pass: sheet import, studio seed, references, then a bounded embedding
  * slice, then calibration, then classification, then cutout features and bag matches.
@@ -3450,74 +3439,6 @@ function pr_product_field_search(array $plan): string
         $parts[] = '@@' . $node;
     }
     return implode(' ', $parts);
-}
-
-/**
- * !list token (colon-separated). Empty input is empty — do not emit a bare `!list`.
- *
- * @param list<int> $refs
- */
-function pr_other_match_search_token(array $refs): string
-{
-    $refs = array_values(array_filter(array_map('intval', $refs), fn($n) => $n > 0));
-    if ($refs === []) {
-        return '';
-    }
-    return '!list' . implode(':', $refs);
-}
-
-/**
- * Other resources in this product's reference set (the k-NN index), then open/accepted
- * suggestions at or above the model's calibrated threshold. Not a live /identify of the crop.
- * Caps so the !list URL stays short.
- *
- * @return list<int>
- */
-function pr_other_match_refs(int $model_node, int $exclude, int $limit = 80): array
-{
-    $product_recognition_field = pr_product_field();
-
-    if ($model_node <= 0 || $limit <= 0) {
-        return [];
-    }
-    $refs = ps_array(
-        "SELECT pr.resource AS value
-           FROM product_reference pr
-           JOIN resource r ON r.ref = pr.resource AND r.archive >= 0
-          WHERE pr.model_node = ? AND pr.status IN ('derived','pinned') AND pr.resource <> ?
-          ORDER BY pr.resource DESC LIMIT ?",
-        array("i", $model_node, "i", $exclude, "i", $limit)
-    );
-    $refs = array_map('intval', $refs);
-    if (count($refs) >= $limit) {
-        return $refs;
-    }
-    $more = $limit - count($refs);
-    $sql = "SELECT s.resource AS value
-              FROM product_suggestion s
-              JOIN product_threshold t ON t.model_node = s.model_node
-              JOIN resource r ON r.ref = s.resource AND r.archive >= 0
-             WHERE s.model_node = ? AND s.resource <> ?
-               AND t.status = 'ok' AND s.confidence >= t.min_confidence
-               AND (
-                    s.state = 'accepted'
-                 OR (s.state = 'open' AND NOT EXISTS (
-                        SELECT 1 FROM resource_node rn
-                          JOIN node mn ON mn.ref = rn.node AND mn.resource_type_field = ?
-                         WHERE rn.resource = s.resource))
-               )";
-    $params = array("i", $model_node, "i", $exclude, "i", $product_recognition_field);
-    if ($refs !== []) {
-        $sql .= " AND s.resource NOT IN (" . ps_param_insert(count($refs)) . ")";
-        $params = array_merge($params, ps_param_fill($refs, "i"));
-    }
-    $sql .= " ORDER BY s.confidence DESC, s.resource DESC LIMIT ?";
-    $params[] = "i";
-    $params[] = $more;
-    foreach (ps_array($sql, $params) as $n) {
-        $refs[] = (int)$n;
-    }
-    return $refs;
 }
 
 /**

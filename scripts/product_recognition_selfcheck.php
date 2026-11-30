@@ -394,13 +394,6 @@ $pr_class_costco_color = pr_classify_sheet_color('Toasted Almond', 'Pacific Stan
 pr_check("Costco in the product name keeps the colorway and sets no collab",
          $pr_class_costco_color['colorway'] === 'Toasted Almond' && $pr_class_costco_color['collab'] === '');
 
-pr_check("!list token is colon-separated",
-         pr_other_match_search_token([1334, 1335, 1336]) === '!list1334:1335:1336');
-pr_check("empty match list is not a bare !list",
-         pr_other_match_search_token([]) === '');
-pr_check("zero and negative refs drop out of !list",
-         pr_other_match_search_token([0, -1, 9]) === '!list9');
-
 $pr_pick_cat = [
     ['sku' => 'BAG101', 'model_text' => 'LOMA', 'colorway_text' => 'Matte Black'],
     ['sku' => 'BAG102', 'model_text' => 'LOMA', 'colorway_text' => 'Cobalt Blue'],
@@ -640,8 +633,6 @@ pr_check("pin upgrades derived to the named model",
          pr_pin_action(['model_node' => 5, 'status' => 'derived'], 9) === 'upgrade');
 pr_check("pin upgrades orphaned to the named model",
          pr_pin_action(['model_node' => 5, 'status' => 'orphaned'], 9) === 'upgrade');
-pr_check("cron backs off 20 hours after a successful pass",
-         pr_cron_interval_seconds() === 20 * 3600);
 
 $pr_review_src = (string)file_get_contents(dirname(__DIR__) . '/pages/review.php');
 pr_check("review picker ships the leaf list once as JSON",
