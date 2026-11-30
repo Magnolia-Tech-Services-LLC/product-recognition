@@ -616,10 +616,15 @@ function pr_segment_products(string $file): ?array
     return ['boxes' => $boxes, 'pngs' => $pngs];
 }
 
-function pr_region_stamp(string $checksum): string
+function pr_region_stamp_suffix(): string
 {
     # cw4: merge only on real overlap (no pad-touch); adjacent bags stay separate.
-    return $checksum . ':cw4';
+    return ':cw4';
+}
+
+function pr_region_stamp(string $checksum): string
+{
+    return $checksum . pr_region_stamp_suffix();
 }
 
 function pr_region_is_current_file(string $stored, string $checksum): bool
