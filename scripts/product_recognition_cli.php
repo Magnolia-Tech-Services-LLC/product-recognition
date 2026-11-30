@@ -156,10 +156,10 @@ switch ($mode) {
         break;
 
     case '--paths':
-        $rows = ps_query("SELECT ref FROM resource WHERE ref > 0 ORDER BY ref");
+        $rows = ps_query("SELECT ref, preview_extension FROM resource WHERE ref > 0 ORDER BY ref");
         foreach ($rows as $r) {
-            $path = get_resource_path((int)$r['ref'], true, 'pre', false, 'jpg');
-            if (file_exists($path)) {
+            $path = pr_backfill_find_preview((int)$r['ref'], $r['preview_extension'] ?? null);
+            if ($path !== null) {
                 printf("%d\t%s\n", (int)$r['ref'], $path);
             }
         }
