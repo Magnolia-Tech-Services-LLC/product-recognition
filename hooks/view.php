@@ -451,18 +451,21 @@ function HookProduct_recognitionViewCustompanels()
                             <div><?php echo escape($lang['product_recognition_bag_no_tables']); ?></div>
                             <?php } ?>
                             <?php if ($row['suggestion'] > 0) { ?>
+                            <?php /* One form per button, the action in a hidden field: the AJAX post serializes the form, which never includes the clicked button. */
+                            foreach (['accept' => 'product_recognition_accept', 'reject' => 'product_recognition_reject'] as $pr_action => $pr_label) { ?>
                             <form method="post" action="<?php echo escape($review); ?>" style="display:inline;"
                                   onsubmit="return <?php echo $post_js; ?>(this, true);">
                                 <?php generateFormToken('pr_review'); ?>
+                                <input type="hidden" name="action" value="<?php echo escape($pr_action); ?>" />
                                 <input type="hidden" name="suggestion" value="<?php echo (int)$row['suggestion']; ?>" />
                                 <input type="hidden" name="from" value="view" />
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
                                 <?php if ($in_modal) { ?>
                                 <input type="hidden" name="modal" value="true" />
                                 <?php } ?>
-                                <button type="submit" name="action" value="accept"><?php echo escape($lang['product_recognition_accept']); ?></button>
-                                <button type="submit" name="action" value="reject"><?php echo escape($lang['product_recognition_reject']); ?></button>
+                                <button type="submit"><?php echo escape($lang[$pr_label]); ?></button>
                             </form>
+                            <?php } ?>
                             <?php } ?>
                         </td>
                     </tr>
@@ -517,18 +520,21 @@ function HookProduct_recognitionViewCustompanels()
                             <?php } ?>
                             <?php } ?>
                             <?php if ($can_decide && $row['suggestion'] > 0) { ?>
+                            <?php /* One form per button, the action in a hidden field: the AJAX post serializes the form, which never includes the clicked button. */
+                            foreach (['accept' => 'product_recognition_accept', 'reject' => 'product_recognition_reject'] as $pr_action => $pr_label) { ?>
                             <form method="post" action="<?php echo escape($review); ?>" style="display:inline;"
                                   onsubmit="return <?php echo $post_js; ?>(this, true);">
                                 <?php generateFormToken('pr_review'); ?>
+                                <input type="hidden" name="action" value="<?php echo escape($pr_action); ?>" />
                                 <input type="hidden" name="suggestion" value="<?php echo (int)$row['suggestion']; ?>" />
                                 <input type="hidden" name="from" value="view" />
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
                                 <?php if ($in_modal) { ?>
                                 <input type="hidden" name="modal" value="true" />
                                 <?php } ?>
-                                <button type="submit" name="action" value="accept"><?php echo escape($lang['product_recognition_accept']); ?></button>
-                                <button type="submit" name="action" value="reject"><?php echo escape($lang['product_recognition_reject']); ?></button>
+                                <button type="submit"><?php echo escape($lang[$pr_label]); ?></button>
                             </form>
+                            <?php } ?>
                             <?php } ?>
                         </td>
                     </tr>
