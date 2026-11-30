@@ -794,6 +794,61 @@ function pr_supersede_scope(?int $region_index, bool $multi): ?array
     return $multi ? null : ['', []];
 }
 
+/**
+ * What one crop's /identify call amounted to.
+ *   suggest   candidates at or above the similarity floor: write rows
+ *   none      the service answered with no candidates
+ *   low       nothing in the reference set looks like it
+ *   refused   the service refused this mask (4xx): retrying cannot help
+ *   transient no answer, timeout or 5xx: say nothing about the crop, try again later
+ *
+ * @param array<string,mixed>|null $result decoded /identify JSON, null when the call failed
+ * @return 'suggest'|'none'|'low'|'refused'|'transient'
+ */
+function pr_region_identify_outcome(?array $result, int $http_status, float $min_similarity): string
+{
+    if ($result === null) {
+        return in_array($http_status, [400, 413, 415, 422], true) ? 'refused' : 'transient';
+    }
+    if (empty($result['candidates'])) {
+        return 'none';
+    }
+    return (float)($result['top_similarity'] ?? 0.0) < $min_similarity ? 'low' : 'suggest';
+}
+
+/**
+ * Review-queue label for a crop-keyed suggestion: "Bag 1" for region 0.
+ */
+function pr_region_label(int $region_index): string
+{
+    return 'Bag ' . ($region_index + 1);
+}
+
+/**
+ * The per-bag pass gives up for the night after this many crops in a row got no answer.
+ */
+function pr_region_failure_stop(int $consecutive_failures): bool
+{
+    return $consecutive_failures >= 3;
+}
+
+/**
+ * Did a re-cut change the crop set? Same boxes under the same stamp (for instance a re-run
+ * after a mask file went missing) keeps the per-bag suggestions; anything else invalidates
+ * their indices. No stored row yet counts as changed (there is nothing to keep).
+ */
+function pr_regions_changed(?string $old_bbox, ?string $old_stamp, string $new_bbox, string $new_stamp): bool
+{
+    if ($old_bbox === null || $old_stamp === null || $old_stamp !== $new_stamp) {
+        return true;
+    }
+    $round = static fn(array $boxes): array => array_map(
+        static fn($b) => array_map(static fn($v) => round((float)$v, 4), array_values((array)$b)),
+        $boxes
+    );
+    return $round(pr_decode_bboxes($old_bbox)) !== $round(pr_decode_bboxes($new_bbox));
+}
+
 function pr_cached_regions(int $ref): array
 {
     $resource = get_resource_data($ref);
@@ -823,15 +878,35 @@ function pr_commit_regions(int $ref, string $checksum, array $boxes, array $pngs
     # A re-cut (or a replaced file) makes the photo's cutout features and open bag matches stale.
     pr_bag_forget_cutouts($ref);
     $stored = $boxes === [] ? '' : json_encode($boxes);
+    $old = ps_query('SELECT bbox, checksum FROM product_region WHERE resource = ?', ['i', $ref]);
+    $changed = pr_regions_changed(
+        $old === [] ? null : (string)$old[0]['bbox'],
+        $old === [] ? null : (string)$old[0]['checksum'],
+        $stored,
+        pr_region_stamp($checksum)
+    );
     ps_query(
         'INSERT INTO product_region (resource, bbox, checksum) VALUES (?,?,?) AS new
          ON DUPLICATE KEY UPDATE bbox = new.bbox, checksum = new.checksum',
         ['i', $ref, 's', $stored, 's', pr_region_stamp($checksum)]
     );
     pr_purge_stale_masks($ref, $checksum);
-    # Per-bag suggestions are keyed by crop index. A new cut makes the old indices name other
-    # bags, so they go; pr_classify_regions() suggests again from the new crops.
-    ps_query('DELETE FROM product_suggestion WHERE resource = ? AND region_index IS NOT NULL', ['i', $ref]);
+    # Per-bag suggestions are keyed by crop index. A changed cut makes the old indices name other
+    # bags: undecided rows (and tried markers) go and pr_classify_regions() suggests again from
+    # the new crops; decided rows (accepted, rejected) are history, so they stay but lose their
+    # crop key. An unchanged cut keeps everything.
+    if ($changed) {
+        ps_query(
+            "DELETE FROM product_suggestion
+              WHERE resource = ? AND region_index IS NOT NULL
+                AND state NOT IN ('accepted','rejected')",
+            ['i', $ref]
+        );
+        ps_query(
+            'UPDATE product_suggestion SET region_index = NULL WHERE resource = ? AND region_index IS NOT NULL',
+            ['i', $ref]
+        );
+    }
     $safe = preg_replace('/[^a-fA-F0-9]/', '', $checksum);
     if ($safe === '') {
         $safe = 'none';
@@ -1295,7 +1370,11 @@ function pr_view_product_rows(int $resource): array
         }
         $mask = pr_mask_file($resource, $checksum, $i);
         $identity = pr_region_identity($resource, $checksum, $i, $mask, $leaves, $prefer, false);
-        $row_model = $identity['model_name'] !== '' ? $identity['model_name'] : $model;
+        # A crop-keyed suggestion is what Accept will apply, so label the row with it rather than
+        # with the identity guess (which can name a different rank).
+        $row_model = ($pick !== null && $pick['region_index'] !== null)
+            ? $model
+            : ($identity['model_name'] !== '' ? $identity['model_name'] : $model);
         # One Colorway on the resource applies only when there is one product. Two bags
         # (black+yellow vs coral) must not share one resource-level colour.
         $row_cw = '';

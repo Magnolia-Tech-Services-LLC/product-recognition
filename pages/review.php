@@ -155,6 +155,9 @@ if (isset($review_notices[$review_status])) {
             <?php generateFormToken("pr_review"); ?>
             <input type="hidden" name="min_confidence" value="<?php echo (int)$min_percent; ?>" />
             <input type="hidden" name="suggestion" value="<?php echo (int)$s['ref']; ?>" />
+            <?php if ($s['region_index'] !== null) { ?>
+            <strong><?php echo escape(pr_region_label((int)$s['region_index'])); ?></strong>
+            <?php } ?>
             <span><?php echo escape($s['model_name']); ?></span>
             <span>&nbsp;<?php echo escape($lang["product_recognition_confidence"]); ?>
                   <?php echo sprintf('%.0f%%', 100 * (float)$s['confidence']); ?></span>

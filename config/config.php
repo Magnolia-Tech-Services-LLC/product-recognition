@@ -52,6 +52,10 @@ $product_recognition_regions_nightly = 0;
 # Suggestions to raise per cron run.
 $product_recognition_classify_batch = 2000;
 
+# Crops of multi-bag photos sent to the vector service per cron run (own budget, on top of
+# the resource limit above).
+$product_recognition_classify_regions_batch = 300;
+
 # With this false the pipeline still embeds, calibrates and suggests; nothing is written
 # to a resource without a person clicking accept.
 $product_recognition_auto_apply = false;
