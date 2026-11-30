@@ -7,6 +7,7 @@
  */
 
 include_once dirname(__FILE__) . '/product_recognition_identity.php';
+include_once dirname(__FILE__) . '/product_recognition_backfill.php';
 
 /**
  * True when the active product field exists (leftover nodes, else Name).
@@ -939,6 +940,21 @@ function pr_service_post(string $path, array $fields, ?string $file = null,
 }
 
 /**
+ * Path of the resource's existing 'pre' preview, trying resource.preview_extension first and
+ * jpg second; null when none exists. A mount blip reads as no preview, as before.
+ */
+function pr_backfill_find_preview(int $ref, ?string $preview_extension): ?string
+{
+    foreach (pr_backfill_preview_extensions($preview_extension) as $ext) {
+        $path = get_resource_path($ref, true, 'pre', false, $ext);
+        if (file_exists($path)) {
+            return $path;
+        }
+    }
+    return null;
+}
+
+/**
  * Embed one resource's preview into resource_dinov2_vector, keyed on file_checksum.
  *
  * DELETE then INSERT, like the clip plugin - but the table's UNIQUE key on resource means the
@@ -957,9 +973,9 @@ function pr_embed_resource(int $ref, ?string $image_path = null): bool
     if ($resource === false) {
         return false;
     }
-    $path = $image_path ?? get_resource_path($ref, true, 'pre', false, 'jpg');
-    if (!file_exists($path)) {
-        logScript("product_recognition: resource $ref has no image at $path");
+    $path = $image_path ?? pr_backfill_find_preview($ref, $resource['preview_extension'] ?? null);
+    if ($path === null || !file_exists($path)) {
+        logScript("product_recognition: resource $ref has no 'pre' preview file (tried extensions: " . implode(',', pr_backfill_preview_extensions($resource['preview_extension'] ?? null)) . ")");
         return false;
     }
 
@@ -994,6 +1010,8 @@ function pr_pin_and_embed(int $resource, int $model_node, int $user, int $region
         true
     );
 }
+
+const PR_BACKFILL_MISSING_REFS_CAP = 20;
 
 /**
  * Embed up to $limit resources that need it, then record where it stopped.
@@ -1035,9 +1053,11 @@ function pr_backfill(int $limit, bool $dry_run = false): array
     # preview that will not regenerate, a corrupt file - stays stale and gets re-selected at
     # the front of every slice forever. Uncapped, enough of those starve the forward scan
     # indefinitely and part of the library is never embedded at all, silently.
+    # Stale deliberately skips the has_image term: a replaced file resets has_image until its
+    # preview regenerates, and its superseded vector must still be reached.
     $stale_limit = max(1, intdiv($limit, 2));
     $stale = ps_query(
-        "SELECT r.ref, r.file_checksum
+        "SELECT r.ref, r.file_checksum, r.preview_extension
            FROM resource r JOIN resource_dinov2_vector v ON v.resource = r.ref
           WHERE r.resource_type IN ($types) AND r.archive >= 0
             AND (v.checksum IS NULL OR v.checksum <> r.file_checksum)
@@ -1046,13 +1066,13 @@ function pr_backfill(int $limit, bool $dry_run = false): array
         array("i", $stale_limit)
     );
 
+    $eligible = pr_backfill_eligible_sql(pr_resource_types(), 'r');
     # The forward scan now only looks for never-embedded resources - staleness is handled above.
-    $sql = "SELECT r.ref, r.file_checksum
+    $sql = "SELECT r.ref, r.file_checksum, r.preview_extension
               FROM resource r
               LEFT JOIN resource_dinov2_vector v ON v.resource = r.ref
              WHERE r.ref > ?
-               AND r.resource_type IN ($types)
-               AND r.archive >= 0
+               AND $eligible
                AND v.ref IS NULL
              ORDER BY r.ref
              LIMIT ?";
@@ -1072,6 +1092,9 @@ function pr_backfill(int $limit, bool $dry_run = false): array
         'skipped_no_preview' => 0,
         'skipped_no_preview_stale' => 0,
         'skipped_no_preview_forward' => 0,
+        # First refs whose preview FILE is missing although RS says has_image (#12): RS never wrote
+        # them, so an operator must regenerate previews. Capped; the count above is complete.
+        'missing_preview_refs' => [],
         'failed' => 0,
         'failed_stale' => 0,
         'failed_forward' => 0,
@@ -1094,9 +1117,9 @@ function pr_backfill(int $limit, bool $dry_run = false): array
             $stats['embedded']++;
             return;
         }
-        $path = get_resource_path($ref, true, 'pre', false, 'jpg');
+        $path = pr_backfill_find_preview($ref, $row['preview_extension'] ?? null);
         $lane = $advances_cursor ? 'forward' : 'stale';
-        if (!file_exists($path)) {
+        if ($path === null) {
             # A preview-less resource is counted and skipped, never allowed to stall a batch.
             # Library-wide there are 9 such resources; 4 of them are of an eligible resource
             # type and so are the ones this backfill actually meets. Both numbers are real -
@@ -1105,10 +1128,13 @@ function pr_backfill(int $limit, bool $dry_run = false): array
             # counts as no preview. Forward misses move last and wait until the cursor wraps.
             $stats['skipped_no_preview']++;
             $stats['skipped_no_preview_' . $lane]++;
+            if ($advances_cursor && count($stats['missing_preview_refs']) < PR_BACKFILL_MISSING_REFS_CAP) {
+                $stats['missing_preview_refs'][] = $ref;
+            }
             return;
         }
         try {
-            if (pr_embed_resource($ref)) {
+            if (pr_embed_resource($ref, $path)) {
                 $stats['embedded']++;
             } else {
                 # One corrupt file (the known IDAT CRC error PNG) must never abort a batch -
@@ -1134,14 +1160,16 @@ function pr_backfill(int $limit, bool $dry_run = false): array
         set_sysvar('product_recognition_backfill_position', (string)$stats['last']);
     }
 
-    # Floors at the count of permanently preview-less resources OF AN ELIGIBLE TYPE (4 today,
-    # of 9 preview-less library-wide) and never reaches zero - nothing downstream may gate
-    # "backfill complete" on remaining == 0. The floor drifts upward with ordinary use.
+    # Counts only what the backfill can embed (eligible type, RS has_image > 0). A has_image row
+    # whose preview file is missing on disk still counts (SQL cannot stat files; live: ~343
+    # cr3/psd, #12). Those are listed in missing_preview_refs and need previews regenerated, so
+    # do not gate "backfill complete" on remaining == 0.
     $stats['remaining'] = (int)ps_value(
         "SELECT COUNT(*) AS value
            FROM resource r LEFT JOIN resource_dinov2_vector v ON v.resource = r.ref
-          WHERE r.resource_type IN ($types) AND r.archive >= 0
-            AND (v.ref IS NULL OR v.checksum IS NULL OR v.checksum <> r.file_checksum)",
+          WHERE ($eligible AND v.ref IS NULL)
+             OR (r.resource_type IN ($types) AND r.archive >= 0 AND v.ref IS NOT NULL
+                 AND (v.checksum IS NULL OR v.checksum <> r.file_checksum))",
         array(), 0
     );
     return $stats;
@@ -1160,6 +1188,7 @@ function pr_backfill_stored_nothing(array $stats): bool
 /** One backfill line, shared by the nightly log, --all, and --backfill. */
 function pr_format_backfill_summary(array $stats): string
 {
+    $refs = array_map('intval', (array)($stats['missing_preview_refs'] ?? []));
     return sprintf(
         'embedded %d, skipped no preview %d (stale %d, forward %d), failed %d (stale %d, forward %d), from %d to %d%s, outstanding %d',
         (int)($stats['embedded'] ?? 0),
@@ -1173,7 +1202,7 @@ function pr_format_backfill_summary(array $stats): string
         (int)($stats['last'] ?? 0),
         empty($stats['wrapped']) ? '' : ', wrapped',
         (int)($stats['remaining'] ?? 0)
-    );
+    ) . ($refs === [] ? '' : ' (outstanding includes photos whose preview file is missing; first refs: ' . implode(',', $refs) . ')');
 }
 
 /**
