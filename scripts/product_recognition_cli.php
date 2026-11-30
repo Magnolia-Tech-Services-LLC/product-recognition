@@ -51,6 +51,13 @@ foreach ($modes as $arg) {
         $values_file = substr($arg, strlen('--values-file='));
     }
 }
+# The flag is not a mode: drop it so `--values-file=F --catalog` picks --catalog.
+$modes = array_values(array_filter($modes, static fn(string $a): bool => !str_starts_with($a, '--values-file=')));
+$mode = $modes[0] ?? '--help';
+if ($values_file !== null && !in_array($mode, ['--catalog', '--sheet'], true)) {
+    fwrite(STDERR, "product_recognition: --values-file applies only to --catalog and --sheet\n");
+    exit(1);
+}
 if ($values_file !== null && ($values_file === '' || !is_file($values_file))) {
     fwrite(STDERR, "product_recognition: --values-file is not a readable file\n");
     exit(1);

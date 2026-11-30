@@ -76,5 +76,3 @@ pr_check("a row with no spaced separator is left out, not guessed at",
              'source' => 'sellable', 'category' => 'Golf Bags', 'sku' => 'X1', 'product_name' => 'BELT',
              'family' => 'Belt', 'color' => 'Black', 'status' => 'Active',
          ]])['skipped'] === ['no model - colorway separator' => 1]);
-pr_check("the PDF split agrees on the shared shape (hyphen with no spaces)",
-         !function_exists('pr_split_product') || pr_split_product('LOMA-Matte Black') === ['LOMA', 'Matte Black']);

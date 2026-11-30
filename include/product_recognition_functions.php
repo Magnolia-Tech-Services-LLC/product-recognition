@@ -2730,8 +2730,8 @@ function pr_sync_catalog(bool $dry_run = false, ?int $resource = null): array
  * Bring `product_catalog` into step with the Master Product List (sellable rows), read from a
  * saved `values:batchGet` file. Same add/update-never-delete rules as the PDF ingest, and the
  * same node sync. An existing SKU keeps its section, UPC and description (the sheet has none
- * of the last two); its source_resource becomes 0, which pages/catalog.php reads as "no
- * resource". Mapping rules are in pr_catalog_rows_from_sheet().
+ * of the last two); a row this run changes gets source_resource 0, which pages/catalog.php reads as "no
+ * resource" (an unchanged row keeps its old value). Mapping rules are in pr_catalog_rows_from_sheet().
  *
  * @return array stats, as pr_sync_catalog() plus `skipped` (reason => count)
  */
@@ -2787,14 +2787,14 @@ function pr_catalog_apply_rows(array $rows, int $source_resource, bool $dry_run,
 {
     $existing = [];
     foreach (ps_query("SELECT * FROM product_catalog") as $row) {
-        $existing[$row['sku']] = $row;
+        $existing[strtolower(rtrim((string)$row['sku']))] = $row;   # the key collation is case-insensitive
     }
     $stats = ['source' => $source_resource, 'parsed' => count($rows),
               'added' => 0, 'updated' => 0, 'unchanged' => 0, 'sections' => [], 'error' => null];
 
     foreach ($rows as $sku => $row) {
         $stats['sections'][$row['section']] = ($stats['sections'][$row['section']] ?? 0) + 1;
-        $current = $existing[$sku] ?? null;
+        $current = $existing[strtolower(rtrim((string)$sku))] ?? null;
 
         if ($current !== null) {
             $same = true;
