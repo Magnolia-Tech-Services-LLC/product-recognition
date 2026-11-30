@@ -332,6 +332,72 @@ function pr_colorway_report_tally(array &$stats, array $row): void
     }
 }
 
+/** Percentage cell shared by the colorway summary tables. */
+function pr_colorway_summary_pct(int $n, int $d): string
+{
+    return $d > 0 ? sprintf('%5.1f%%', 100 * $n / $d) : '    -';
+}
+
+/**
+ * Band tables (band, correct, wrong, precision), one per title.
+ *
+ * @param array<string,array<string,array<string,int>>> $bands stats bands by key
+ * @param array<string,string> $titles key => heading
+ * @return list<string>
+ */
+function pr_colorway_summary_bands(array $bands, array $titles): array
+{
+    $lines = [];
+    foreach ($titles as $key => $title) {
+        $lines[] = '';
+        $lines[] = "$title: band  correct  wrong  precision";
+        $rows = $bands[$key];
+        ksort($rows);
+        foreach ($rows as $label => $cell) {
+            $c = (int)($cell['correct'] ?? 0);
+            $w = (int)($cell['wrong'] ?? 0);
+            $lines[] = sprintf('  %-6s %7d  %5d  %9s', $label, $c, $w, pr_colorway_summary_pct($c, $c + $w));
+        }
+    }
+    return $lines;
+}
+
+/**
+ * Per stored colorway rows (correct, wrong, blank, precision), busiest first.
+ *
+ * @param array<string,array<string,mixed>> $by_color cells carrying a 'label'
+ * @return list<string>
+ */
+function pr_colorway_summary_color_rows(array $by_color, int $top): array
+{
+    $total = static fn(array $cell): int
+        => (int)($cell['correct'] ?? 0) + (int)($cell['wrong'] ?? 0) + (int)($cell['blank'] ?? 0);
+    uasort($by_color, static fn($x, $y) => $total($y) <=> $total($x));
+    $lines = [];
+    foreach (array_slice($by_color, 0, $top, true) as $cell) {
+        $c = (int)($cell['correct'] ?? 0);
+        $w = (int)($cell['wrong'] ?? 0);
+        $lines[] = sprintf('  %-22s %7d  %5d  %5d  %9s', $cell['label'], $c, $w, (int)($cell['blank'] ?? 0), pr_colorway_summary_pct($c, $c + $w));
+    }
+    return $lines;
+}
+
+/**
+ * Most common wrong votes, "pair<TAB>count" rows.
+ *
+ * @param array<string,int> $confusion
+ * @return list<string>
+ */
+function pr_colorway_summary_confusion(array $confusion, int $top = 15): array
+{
+    arsort($confusion);
+    $lines = [];
+    foreach (array_slice($confusion, 0, $top, true) as $pair => $n) {
+        $lines[] = '  ' . $pair . "\t" . $n;
+    }
+    return $lines;
+}
+
 /**
  * Summary lines for stderr.
  *
@@ -339,7 +405,7 @@ function pr_colorway_report_tally(array &$stats, array $row): void
  */
 function pr_colorway_report_summary(array $stats): array
 {
-    $pct = static fn(int $n, int $d): string => $d > 0 ? sprintf('%5.1f%%', 100 * $n / $d) : '    -';
+    $pct = 'pr_colorway_summary_pct';
     $lines = [];
     $lines[] = sprintf('Considered              %d', $stats['considered']);
     $lines[] = sprintf('  stored label not a color (skipped)    %d', $stats['truth_not_a_color']);
@@ -376,86 +442,92 @@ function pr_colorway_report_summary(array $stats): array
         'at_support' => 'path a, tagged set, by neighbours carrying the winner',
         'bt_share' => 'path b, tagged set, by Name share',
     ];
-    foreach ($titles as $key => $title) {
-        $lines[] = '';
-        $lines[] = "$title: band  correct  wrong  precision";
-        $bands = $stats['bands'][$key];
-        ksort($bands);
-        foreach ($bands as $label => $cell) {
-            $c = (int)($cell['correct'] ?? 0);
-            $w = (int)($cell['wrong'] ?? 0);
-            $lines[] = sprintf('  %-6s %7d  %5d  %9s', $label, $c, $w, $pct($c, $c + $w));
-        }
-    }
-    $total = static fn(array $cell): int
-        => (int)($cell['correct'] ?? 0) + (int)($cell['wrong'] ?? 0) + (int)($cell['blank'] ?? 0);
+    $lines = array_merge($lines, pr_colorway_summary_bands($stats['bands'], $titles));
     foreach (['folder' => '', 'tagged' => '_tagged'] as $set => $suffix) {
         $lines[] = '';
         $lines[] = "Path a, $set set, by stored colorway (top 15): correct  wrong  blank  precision";
-        $by_color = $stats['by_color' . $suffix];
-        uasort($by_color, static fn($x, $y) => $total($y) <=> $total($x));
-        foreach (array_slice($by_color, 0, 15, true) as $cell) {
-            $c = (int)($cell['correct'] ?? 0);
-            $w = (int)($cell['wrong'] ?? 0);
-            $lines[] = sprintf('  %-22s %7d  %5d  %5d  %9s', $cell['label'], $c, $w, (int)($cell['blank'] ?? 0), $pct($c, $c + $w));
-        }
+        $lines = array_merge($lines, pr_colorway_summary_color_rows($stats['by_color' . $suffix], 15));
         $lines[] = '';
         $lines[] = "Most common wrong votes, $set set (path, stored, voted, count):";
-        $confusion = $stats['confusion' . $suffix];
-        arsort($confusion);
-        foreach (array_slice($confusion, 0, 15, true) as $pair => $n) {
-            $lines[] = '  ' . $pair . "\t" . $n;
-        }
+        $lines = array_merge($lines, pr_colorway_summary_confusion($stats['confusion' . $suffix]));
     }
     return $lines;
 }
 
 /**
- * Lifestyle photos for the report. Deterministic spread: ordered by CRC32 of the ref, so a
- * bounded run samples the whole library instead of the oldest shoot.
+ * The test set both colorway reports draw from: live photos carrying exactly one leaf
+ * Colorway, CRC32-ordered (a bounded run samples the whole library, not the oldest shoot).
+ * Callers add their own columns, joins and filters; the definition lives here once.
+ *
+ * @param string $label        report name for the error message
+ * @param string $extra_select extra select columns, ", ..."
+ * @param string $extra_joins  joins on resource r
+ * @param list<int|string> $extra_select_params ps_query type/value pairs bound by $extra_select
+ * @param list<int|string> $extra_join_params   ps_query type/value pairs bound by $extra_joins
+ * @return list<array<string,mixed>> rows: resource, colorway, plus the extra columns
+ */
+function pr_colorway_test_set_rows(
+    string $label, string $extra_select, string $extra_joins,
+    array $extra_select_params, array $extra_join_params, int $limit
+): array {
+    $colorway = pr_sheet_field('colorway');
+    if (pr_field_ref_by_name('photocategory') <= 0 || $colorway <= 0) {
+        throw new RuntimeException("$label: Photo Category or Colorway field not found");
+    }
+    $sql = "SELECT r.ref AS resource, MIN(cn.name) AS colorway$extra_select
+              FROM resource r
+              $extra_joins
+              JOIN resource_node c ON c.resource = r.ref
+              JOIN node cn ON cn.ref = c.node AND cn.resource_type_field = ?
+                   AND NOT EXISTS (SELECT 1 FROM node ch WHERE ch.parent = cn.ref)
+             WHERE r.ref > 0 AND r.archive >= 0
+             GROUP BY r.ref
+            HAVING COUNT(DISTINCT cn.ref) = 1
+             ORDER BY CRC32(r.ref), r.ref";
+    $params = array_merge($extra_select_params, $extra_join_params, ['i', $colorway]);
+    if ($limit > 0) {
+        $sql .= ' LIMIT ?';
+        array_push($params, 'i', $limit);
+    }
+    return ps_query($sql, $params);
+}
+
+/**
+ * Lifestyle photos with a vector, for the accuracy report.
  *
  * @return list<array{resource:int, colorway:string}> colorway is '' when $tagged is false
  */
 function pr_colorway_report_photos(bool $tagged, int $limit): array
 {
     $photocat = pr_field_ref_by_name('photocategory');
-    $colorway = pr_sheet_field('colorway');
-    if ($photocat <= 0 || $colorway <= 0) {
-        throw new RuntimeException('colorway report: Photo Category or Colorway field not found');
-    }
-    $leaf = "NOT EXISTS (SELECT 1 FROM node ch WHERE ch.parent = cn.ref)";
-    if ($tagged) {
-        $sql = "SELECT r.ref AS resource, MIN(cn.name) AS colorway
-                  FROM resource r
-                  JOIN resource_node pc ON pc.resource = r.ref
+    $lifestyle = "JOIN resource_node pc ON pc.resource = r.ref
                   JOIN node pcn ON pcn.ref = pc.node AND pcn.resource_type_field = ? AND pcn.name = 'Lifestyle'
-                  JOIN resource_dinov2_vector v ON v.resource = r.ref
-                  JOIN resource_node c ON c.resource = r.ref
-                  JOIN node cn ON cn.ref = c.node AND cn.resource_type_field = ? AND $leaf
-                 WHERE r.ref > 0 AND r.archive >= 0
-                 GROUP BY r.ref
-                HAVING COUNT(DISTINCT cn.ref) = 1
-                 ORDER BY CRC32(r.ref), r.ref";
+                  JOIN resource_dinov2_vector v ON v.resource = r.ref";
+    if ($tagged) {
+        $rows = pr_colorway_test_set_rows('colorway report', '', $lifestyle, [], ['i', $photocat], $limit);
     } else {
+        # Untagged: no Colorway node at all (the tagged set's complement).
+        $colorway = pr_sheet_field('colorway');
+        if ($photocat <= 0 || $colorway <= 0) {
+            throw new RuntimeException('colorway report: Photo Category or Colorway field not found');
+        }
         $sql = "SELECT r.ref AS resource, '' AS colorway
                   FROM resource r
-                  JOIN resource_node pc ON pc.resource = r.ref
-                  JOIN node pcn ON pcn.ref = pc.node AND pcn.resource_type_field = ? AND pcn.name = 'Lifestyle'
-                  JOIN resource_dinov2_vector v ON v.resource = r.ref
+                  $lifestyle
                  WHERE r.ref > 0 AND r.archive >= 0
                    AND NOT EXISTS (SELECT 1 FROM resource_node c
                                      JOIN node cn ON cn.ref = c.node AND cn.resource_type_field = ?
                                     WHERE c.resource = r.ref)
                  ORDER BY CRC32(r.ref), r.ref";
-    }
-    $params = ['i', $photocat, 'i', $colorway];
-    if ($limit > 0) {
-        $sql .= ' LIMIT ?';
-        $params[] = 'i';
-        $params[] = $limit;
+        $params = ['i', $photocat, 'i', $colorway];
+        if ($limit > 0) {
+            $sql .= ' LIMIT ?';
+            array_push($params, 'i', $limit);
+        }
+        $rows = ps_query($sql, $params);
     }
     $out = [];
-    foreach (ps_query($sql, $params) as $row) {
+    foreach ($rows as $row) {
         $out[] = ['resource' => (int)$row['resource'], 'colorway' => (string)$row['colorway']];
     }
     return $out;
@@ -955,7 +1027,7 @@ function pr_colorway_crop_product_outcome(array $stored, array $voted): string
 /** @return list<string> */
 function pr_colorway_crop_summary(array $stats): array
 {
-    $pct = static fn(int $n, int $d): string => $d > 0 ? sprintf('%5.1f%%', 100 * $n / $d) : '    -';
+    $pct = 'pr_colorway_summary_pct';
     $lines = [];
     $lines[] = sprintf('True colorway on no tagged neighbour outside the shoot (not scored) %d', $stats['truth_absent']);
     $lines[] = sprintf('Considered              %d', $stats['considered']);
@@ -980,25 +1052,13 @@ function pr_colorway_crop_summary(array $stats): array
     $p = $stats['product'];
     $lines[] = sprintf('product from cutout vs stored Name: correct %d  wrong %d  blank %d  precision %s',
         $p['correct'], $p['wrong'], $p['blank'], $pct($p['correct'], $p['correct'] + $p['wrong']));
-    foreach ([
+    $lines = array_merge($lines, pr_colorway_summary_bands($stats['bands'], [
         'share' => 'match, by colorway vote share',
         'support' => 'match, by neighbours carrying the winner',
         'e2e_name' => 'e2e, by product (Name) vote share',
         'e2e_share' => 'e2e, by colorway vote share',
         'e2e_support' => 'e2e, by neighbours carrying the winning colorway',
-    ] as $key => $title) {
-        $lines[] = '';
-        $lines[] = "$title: band  correct  wrong  precision";
-        $bands = $stats['bands'][$key];
-        ksort($bands);
-        foreach ($bands as $label => $cell) {
-            $c = (int)($cell['correct'] ?? 0);
-            $w = (int)($cell['wrong'] ?? 0);
-            $lines[] = sprintf('  %-6s %7d  %5d  %9s', $label, $c, $w, $pct($c, $c + $w));
-        }
-    }
-    $total = static fn(array $cell): int
-        => (int)($cell['correct'] ?? 0) + (int)($cell['wrong'] ?? 0) + (int)($cell['blank'] ?? 0);
+    ]));
     foreach ($stats['by_category'] as $method => $categories) {
         $lines[] = '';
         $lines[] = "$method, by photo category: correct  wrong  blank  precision  coverage";
@@ -1013,61 +1073,40 @@ function pr_colorway_crop_summary(array $stats): array
     foreach (['match', 'pixel', 'e2e_named', 'e2e_unnamed'] as $method) {
         $lines[] = '';
         $lines[] = "$method, by stored colorway (top 30): correct  wrong  blank  precision";
-        $by_color = $stats['by_color'][$method];
-        uasort($by_color, static fn($x, $y) => $total($y) <=> $total($x));
-        foreach (array_slice($by_color, 0, 30, true) as $cell) {
-            $c = (int)($cell['correct'] ?? 0);
-            $w = (int)($cell['wrong'] ?? 0);
-            $lines[] = sprintf('  %-22s %7d  %5d  %5d  %9s', $cell['label'], $c, $w, (int)($cell['blank'] ?? 0), $pct($c, $c + $w));
-        }
+        $lines = array_merge($lines, pr_colorway_summary_color_rows($stats['by_color'][$method], 30));
     }
     $lines[] = '';
     $lines[] = 'Most common wrong votes (method, stored, voted, count):';
-    $confusion = $stats['confusion'];
-    arsort($confusion);
-    foreach (array_slice($confusion, 0, 15, true) as $pair => $n) {
-        $lines[] = '  ' . $pair . "\t" . $n;
-    }
+    $lines = array_merge($lines, pr_colorway_summary_confusion($stats['confusion']));
     return $lines;
 }
 
 /**
- * Tagged photos (any category) with a non-empty product_region row, CRC32-ordered.
+ * Tagged photos (any category) with a non-empty product_region row stamped for the
+ * photo's current file (pr_region_stamp), CRC32-ordered. A stale region (file replaced or
+ * stamp from an older segmenter) is not a cutout of this photo, so those photos are left
+ * out here rather than counted as "no usable cutout".
  *
  * @return list<array{resource:int, colorway:string, category:string}>
  */
 function pr_colorway_crop_photos(int $limit): array
 {
     $photocat = pr_field_ref_by_name('photocategory');
-    $colorway = pr_sheet_field('colorway');
-    if ($photocat <= 0 || $colorway <= 0) {
-        throw new RuntimeException('colorway crop report: Photo Category or Colorway field not found');
-    }
     # Every photo category: recognition cares whether a photo shows the product, not
     # how it was shot. The category is reported so the scores can be split by it; a
     # photo with several categories reports them all ('Ecomm|Lifestyle'), not just one.
-    $sql = "SELECT r.ref AS resource, MIN(cn.name) AS colorway,
-                   COALESCE((SELECT GROUP_CONCAT(DISTINCT pcn.name ORDER BY pcn.name SEPARATOR '|')
+    $rows = pr_colorway_test_set_rows(
+        'colorway crop report',
+        ", COALESCE((SELECT GROUP_CONCAT(DISTINCT pcn.name ORDER BY pcn.name SEPARATOR '|')
                                FROM resource_node pc
                                JOIN node pcn ON pcn.ref = pc.node AND pcn.resource_type_field = ?
-                              WHERE pc.resource = r.ref), '') AS category
-              FROM resource r
-              JOIN product_region pr ON pr.resource = r.ref AND pr.bbox IS NOT NULL AND pr.bbox NOT IN ('', '[]')
-              JOIN resource_node c ON c.resource = r.ref
-              JOIN node cn ON cn.ref = c.node AND cn.resource_type_field = ?
-                   AND NOT EXISTS (SELECT 1 FROM node ch WHERE ch.parent = cn.ref)
-             WHERE r.ref > 0 AND r.archive >= 0
-             GROUP BY r.ref
-            HAVING COUNT(DISTINCT cn.ref) = 1
-             ORDER BY CRC32(r.ref), r.ref";
-    $params = ['i', $photocat, 'i', $colorway];
-    if ($limit > 0) {
-        $sql .= ' LIMIT ?';
-        $params[] = 'i';
-        $params[] = $limit;
-    }
+                              WHERE pc.resource = r.ref), '') AS category",
+        "JOIN product_region pr ON pr.resource = r.ref AND pr.bbox IS NOT NULL AND pr.bbox NOT IN ('', '[]')
+              AND pr.checksum = CONCAT(r.file_checksum, ?)",
+        ['i', $photocat], ['s', pr_region_stamp_suffix()], $limit
+    );
     $out = [];
-    foreach (ps_query($sql, $params) as $row) {
+    foreach ($rows as $row) {
         $out[] = [
             'resource' => (int)$row['resource'],
             'colorway' => (string)$row['colorway'],
