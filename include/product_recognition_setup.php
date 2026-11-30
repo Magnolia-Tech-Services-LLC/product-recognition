@@ -133,6 +133,14 @@ function pr_setup_page_def(): array
         $lang["product_recognition_setup_classify_batch_help"]
     );
     $page_def[] = config_add_text_input(
+        "product_recognition_regions_nightly",
+        $lang["product_recognition_setup_regions_nightly"],
+        false,
+        420,
+        false,
+        $lang["product_recognition_setup_regions_nightly_help"]
+    );
+    $page_def[] = config_add_text_input(
         "product_recognition_catalog_title_match",
         $lang["product_recognition_setup_catalog_title_match"],
         false,
@@ -164,6 +172,7 @@ function pr_setup_advanced_inputs_inside_details(array $page_def): bool
         'product_recognition_never_auto_apply',
         'product_recognition_batch',
         'product_recognition_classify_batch',
+        'product_recognition_regions_nightly',
         'product_recognition_catalog_title_match',
     ];
     $open = null;
