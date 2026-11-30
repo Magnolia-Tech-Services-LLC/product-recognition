@@ -1543,6 +1543,7 @@ function pr_accept_certain_open_suggestions(bool $dry_run = false): array
            FROM product_suggestion s
            JOIN resource r ON r.ref = s.resource AND r.archive = 0
           WHERE s.state = 'open'
+            AND s.region_index IS NULL
             AND s.confidence >= 0.994
             AND NOT EXISTS (
                   SELECT 1 FROM resource_node rn
@@ -1788,14 +1789,14 @@ function pr_classify(int $limit, bool $dry_run = false): array
  * person accepts each bag. A region that already has any suggestion row (open, accepted,
  * rejected, superseded) is left alone, so a night never re-suggests what was decided.
  *
- * @return array{considered:int,regions:int,suggested:int,skipped_low_similarity:int,no_candidates:int,skipped_rejected:int,resumed_from:int,last:int}
+ * @return array{considered:int,regions:int,suggested:int,skipped_low_similarity:int,no_candidates:int,skipped_rejected:int,unreadable:int,resumed_from:int,last:int}
  */
 function pr_classify_regions(int $limit, bool $dry_run = false): array
 {
     global $product_recognition_space, $product_recognition_k, $product_recognition_min_similarity;
 
     $stats = ['considered' => 0, 'regions' => 0, 'suggested' => 0, 'skipped_low_similarity' => 0,
-              'no_candidates' => 0, 'skipped_rejected' => 0, 'resumed_from' => 0, 'last' => 0];
+              'no_candidates' => 0, 'skipped_rejected' => 0, 'unreadable' => 0, 'resumed_from' => 0, 'last' => 0];
     if ($limit <= 0) {
         return $stats;
     }
@@ -1825,6 +1826,11 @@ function pr_classify_regions(int $limit, bool $dry_run = false): array
         if (count($boxes) < 2 || $data === false) {
             continue;
         }
+        # Hand-tagging wins, as in the whole-image pass: with a Name per bag already on the
+        # resource there is no bag left to suggest for, and a second Name would dual-tag one.
+        if (count(pr_resource_model_leaves($resource)) >= count($boxes)) {
+            continue;
+        }
         $checksum = (string)$data['file_checksum'];
 
         foreach (array_keys($boxes) as $i) {
@@ -1839,13 +1845,20 @@ function pr_classify_regions(int $limit, bool $dry_run = false): array
                 continue;
             }
             $stats['regions']++;
+            $http_status = 0;
             $result = pr_service_post('/identify', [
                 'db' => $GLOBALS['mysql_db'],
                 'space' => $product_recognition_space,
                 'resource' => $resource,
                 'k' => (int)$product_recognition_k,
                 'top_n' => 3,
-            ], $mask);
+            ], $mask, 600, 10, $http_status);
+            if ($result === null && in_array($http_status, [400, 413, 415, 422], true)) {
+                # The service answered and refused this one mask (bad PNG). Throwing would stop
+                # the cursor on this resource and fail every later night the same way.
+                $stats['unreadable']++;
+                continue;
+            }
             if ($result === null) {
                 throw new RuntimeException("classification: vector service did not answer");
             }
@@ -2152,6 +2165,7 @@ function pr_open_suggestions(int $limit = 100): array
                   SELECT 1 FROM product_suggestion certain
                    WHERE certain.resource = s.resource
                      AND certain.state = 'open'
+                     AND certain.region_index IS NULL
                      AND certain.confidence >= 0.995
                      {$except_sql})";
     }

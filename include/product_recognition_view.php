@@ -829,6 +829,9 @@ function pr_commit_regions(int $ref, string $checksum, array $boxes, array $pngs
         ['i', $ref, 's', $stored, 's', pr_region_stamp($checksum)]
     );
     pr_purge_stale_masks($ref, $checksum);
+    # Per-bag suggestions are keyed by crop index. A new cut makes the old indices name other
+    # bags, so they go; pr_classify_regions() suggests again from the new crops.
+    ps_query('DELETE FROM product_suggestion WHERE resource = ? AND region_index IS NOT NULL', ['i', $ref]);
     $safe = preg_replace('/[^a-fA-F0-9]/', '', $checksum);
     if ($safe === '') {
         $safe = 'none';
