@@ -500,31 +500,49 @@ function pr_write_product_mask(string $src, array $bbox, string $dest, float $fu
 
     # Background is what can be reached from the box edge through background-colored
     # pixels. A white bag inside its own outline stays; a painted checkerboard (two
-    # border colors) goes.
+    # border colors) goes. The analysis runs on a copy capped at PR_TRIM_ANALYSIS_EDGE
+    # pixels; the mask is applied to the full-size crop.
+    $scale = min(1.0, PR_TRIM_ANALYSIS_EDGE / max($cw, $ch));
+    $aw = max(1, (int)round($cw * $scale));
+    $ah = max(1, (int)round($ch * $scale));
+    $an = $im;
+    $ax = $x1;
+    $ay = $y1;
+    if ($scale < 1.0) {
+        $an = imagecreatetruecolor($aw, $ah);
+        imagecopyresampled($an, $im, 0, 0, $x1, $y1, $aw, $ah, $cw, $ch);
+        $ax = 0;
+        $ay = 0;
+    }
     $palette = pr_border_palette($im, $bg);
-    $is_bg = str_repeat("\0", $cw * $ch);
-    for ($y = 0; $y < $ch; $y++) {
-        for ($x = 0; $x < $cw; $x++) {
-            $rgb = imagecolorat($im, $x + $x1, $y + $y1);
+    $is_bg = str_repeat("\0", $aw * $ah);
+    for ($y = 0; $y < $ah; $y++) {
+        for ($x = 0; $x < $aw; $x++) {
+            $rgb = imagecolorat($an, $x + $ax, $y + $ay);
             $c = [($rgb >> 16) & 255, ($rgb >> 8) & 255, $rgb & 255];
             foreach ($palette as $p) {
                 if (pr_colour_dist($c, $p) <= $bg[3]) {
-                    $is_bg[$y * $cw + $x] = "\1";
+                    $is_bg[$y * $aw + $x] = "\1";
                     break;
                 }
             }
         }
     }
-    $reached = pr_flood_from_edges($is_bg, $cw, $ch);
+    $reached = pr_flood_from_edges($is_bg, $aw, $ah);
     # A cutout that cannot be trimmed honestly is a plain crop, which has no alpha. Colour
     # profiles and bag features already skip a no-alpha cutout (pr_png_has_alpha,
     # pr_bag_png_alpha), so a bag with its body erased never feeds them.
-    if (pr_studio_trim_untrimmable($reached, $cw, $ch) !== null) {
-        return pr_write_bbox_crop($src, $bbox, $dest);
+    if (pr_studio_trim_untrimmable($reached, $aw, $ah) !== null) {
+        $ok = pr_write_bbox_crop($src, $bbox, $dest);
+        if ($ok) {
+            pr_mark_studio_trim($dest);
+        }
+        return $ok;
     }
     for ($y = 0; $y < $ch; $y++) {
+        $row = (int)min($ah - 1, intdiv($y * $ah, $ch)) * $aw;
         for ($x = 0; $x < $cw; $x++) {
-            if ($reached[$y * $cw + $x] === "\1") {
+            if ($reached[$row + (int)min($aw - 1, intdiv($x * $aw, $cw))] === "\1") {
                 continue;
             }
             $rgb = imagecolorat($im, $x + $x1, $y + $y1);
@@ -547,7 +565,82 @@ function pr_write_product_mask(string $src, array $bbox, string $dest, float $fu
         return false;
     }
     pr_unlink($dest . '.fail');
+    pr_mark_studio_trim($dest);
     return true;
+}
+
+/** Studio-trim version written by this code. A mask without its marker predates it (see pr_studio_recut_ref). */
+const PR_STUDIO_TRIM_VERSION = '2';
+/** The longest side the trim analyses at; the mask is applied to the full-size crop. */
+const PR_TRIM_ANALYSIS_EDGE = 600;
+
+/** Sidecar recording which studio-trim version made a mask. */
+function pr_studio_trim_marker(string $mask): string
+{
+    return $mask . '.trim';
+}
+
+function pr_mark_studio_trim(string $mask, string $version = PR_STUDIO_TRIM_VERSION): void
+{
+    @file_put_contents(pr_studio_trim_marker($mask), $version);
+}
+
+/**
+ * Recut one photo's studio regions with the current trim, for the operator pass
+ * (--regions-recut-studio). Does nothing to a photo that is not a studio shot, or whose
+ * masks all carry a marker already. A non-studio (/segment) photo gets a "-" marker so it is
+ * not looked at again. Returns 'recut', 'current', 'not_studio', 'stale' (regions row not
+ * current, left to the normal path), 'no_preview', 'skip' (preview unreadable; $error set) or 'dry' when
+ * $dry_run would have recut it.
+ */
+function pr_studio_recut_ref(int $ref, bool $dry_run, ?string &$error = null): string
+{
+    $error = null;
+    $resource = get_resource_data($ref);
+    if ($resource === false) {
+        return 'stale';
+    }
+    $checksum = (string)$resource['file_checksum'];
+    $row = ps_query('SELECT bbox, checksum FROM product_region WHERE resource = ?', ['i', $ref]);
+    if ($row === [] || (string)$row[0]['checksum'] !== pr_region_stamp($checksum)) {
+        return 'stale';
+    }
+    $boxes = pr_decode_bboxes((string)$row[0]['bbox']);
+    if ($boxes === []) {
+        return 'current';
+    }
+    $missing = false;
+    foreach ($boxes as $i => $_b) {
+        $marker = @file_get_contents(pr_studio_trim_marker(pr_mask_file($ref, $checksum, $i)));
+        if ($marker !== PR_STUDIO_TRIM_VERSION && $marker !== '-') {
+            $missing = true;
+        }
+    }
+    if (!$missing) {
+        return 'current';
+    }
+    $path = pr_preview_path($ref);
+    if ($path === null) {
+        return 'no_preview';
+    }
+    $error = pr_probe_file($path);
+    if ($error !== null) {
+        return 'skip';
+    }
+    $fresh = pr_bboxes_from_image($path);
+    if ($fresh === []) {
+        if (!$dry_run) {
+            foreach ($boxes as $i => $_b) {
+                pr_mark_studio_trim(pr_mask_file($ref, $checksum, $i), '-');
+            }
+        }
+        return 'not_studio';
+    }
+    if ($dry_run) {
+        return 'dry';
+    }
+    pr_commit_regions($ref, $checksum, $fresh, [], $path);
+    return 'recut';
 }
 
 /**
@@ -625,6 +718,8 @@ function pr_border_palette($im, array $bg): array
         $mean = [$cl[0] / $cl[3], $cl[1] / $cl[3], $cl[2] / $cl[3]];
         # A painted checkerboard alternates white with a mid gray (about 156 on white): any
         # neutral color covering a tenth of the border is background too.
+        # The floor (120) is lower than the corner gate (200, pr_studio_bg) on purpose: the corners
+        # decide the frame is a studio sweep; the gray squares elsewhere on the border can be darker.
         $neutral = max($mean) - min($mean) <= 12;
         if ($cl[3] / $total >= 0.1 && $neutral && ($mean[0] + $mean[1] + $mean[2]) / 3 >= 120) {
             $palette[] = $mean;
@@ -880,9 +975,9 @@ function pr_segment_products(string $file): ?array
 function pr_region_stamp_suffix(): string
 {
     # cw4: merge only on real overlap (no pad-touch); adjacent bags stay separate.
-    # cw5: studio trim floods from the box edge (checkerboard is background) and leaves
-    #      frame-filling / light-bag cutouts as plain crops; cw4 studio cutouts are stale.
-    return ':cw5';
+    # Not bumped for the studio trim (#32): that would stale every region, /segment ones
+    # included. Old studio cutouts are recut by --regions-recut-studio (PR_STUDIO_TRIM_VERSION).
+    return ':cw4';
 }
 
 function pr_region_stamp(string $checksum): string

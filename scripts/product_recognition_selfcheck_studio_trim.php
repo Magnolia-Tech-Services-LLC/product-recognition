@@ -98,7 +98,25 @@ pr_check('verdict: everything flooded is body_erased',
          pr_studio_trim_untrimmable($st_flood(100, 100, static fn($x, $y) => !($x >= 45 && $x < 55 && $y >= 45 && $y < 55)), 100, 100) === 'body_erased');
 pr_check('verdict: product on three sides is frame_filling',
          pr_studio_trim_untrimmable($st_flood(100, 100, static fn($x, $y) => $y > 30 && $x > 30 && $x < 70 || $y > 80 && $x > 5), 100, 100) === 'frame_filling');
-pr_check('stamp suffix moved past cw4 so stale studio cutouts are recut', pr_region_stamp_suffix() !== ':cw4');
+pr_check('region stamp suffix unchanged (:cw4): no mass invalidation of stored regions', pr_region_stamp_suffix() === ':cw4');
+
+# Version marker beside each studio-trim mask, trimmed or untrimmable; old masks have none.
+pr_check('trimmed mask carries the studio-trim marker', is_file($st_dir . '/checker_cut.png.trim')
+         && file_get_contents($st_dir . '/checker_cut.png.trim') === PR_STUDIO_TRIM_VERSION);
+pr_check('untrimmable cutout carries the marker too', is_file($st_dir . '/frame_cut.png.trim') && is_file($st_dir . '/white_cut.png.trim'));
+
+# Large box: analysed on a capped copy, mask still full size, bag kept, background gone.
+$st_src = $st_dir . '/big.png';
+$st_out = $st_dir . '/big_cut.png';
+$im = imagecreatetruecolor(1400, 1400);
+imagefilledrectangle($im, 0, 0, 1399, 1399, imagecolorallocate($im, 255, 255, 255));
+imagefilledrectangle($im, 400, 300, 1000, 1100, imagecolorallocate($im, 25, 25, 30));
+imagepng($im, $st_src);
+$st_ok = pr_write_product_mask($st_src, [0.0, 0.0, 1.0, 1.0], $st_out);
+$st_size = $st_ok ? getimagesize($st_out) : false;
+pr_check('large image: cutout keeps full size, bag opaque, corner transparent',
+         $st_ok && $st_size !== false && $st_size[0] === 1400 && $st_alpha($st_out)
+         && $st_pixel_alpha($st_out, 700, 700) === 0 && $st_pixel_alpha($st_out, 10, 10) >= 64);
 
 foreach (glob($st_dir . '/*') ?: [] as $f) {
     @unlink($f);

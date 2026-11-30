@@ -18,6 +18,7 @@
  *   php product_recognition_cli.php --colorway-color                   # cutout color vs colorway profiles
  *   php product_recognition_cli.php --regions --resource=N [--resource=M ...]
  *   php product_recognition_cli.php --regions-backfill [--limit=N] [--dry-run]  # photos with no/stale regions; default limit = regions_nightly
+ *   php product_recognition_cli.php --regions-recut-studio [--limit=N] [--dry-run]  # studio photos only; N=photos examined, default 200
  *   php product_recognition_cli.php --migrate-family [--dry-run]
  *   php product_recognition_cli.php --accept-certain [--dry-run]
  *   php product_recognition_cli.php --sheet [--values-file=FILE] [--dry-run]
@@ -595,6 +596,61 @@ switch ($mode) {
         }
         exit(empty($stats['stopped']) ? 0 : 1);
 
+    case '--regions-recut-studio':
+        # Recut only studio-trim regions made before the current trim (#32). /segment regions and
+        # studio regions already marked are left alone; the stamp is not touched. Writes masks unless --dry-run.
+        $limit = 200;
+        foreach ($modes as $m) {
+            if (str_starts_with($m, '--limit=')) {
+                if (!preg_match('/^--limit=(\d+)$/', $m, $lm)) {
+                    fwrite(STDERR, "Invalid --limit: use --limit=N (digits)\n");
+                    exit(1);
+                }
+                $limit = (int)$lm[1];
+            }
+        }
+        # Under the shared CLI lock (and the UNIQUE-key check) like every other writing stage; a dry run takes neither.
+        $recut = $pr_cli_run(function () use ($limit, $dry_run): array {
+        $rows = ps_query(
+            "SELECT resource FROM product_region WHERE bbox <> '' AND checksum LIKE CONCAT('%', ?) ORDER BY resource",
+            ['s', pr_region_stamp_suffix()]
+        );
+        $refs = array_map(static fn(array $r): int => (int)$r['resource'], $rows);
+        $counts = [];
+        $examined = 0;
+        $run = pr_regions_run($refs, function (int $ref, ?string &$error) use (&$counts, &$examined, $limit, $dry_run): array {
+            if ($limit > 0 && $examined >= $limit) {
+                return [];
+            }
+            $verdict = pr_studio_recut_ref($ref, $dry_run, $error);
+            # Only photos that can be settled count toward --limit, or unreadable ones would starve the rest.
+            if (in_array($verdict, ['recut', 'dry', 'not_studio'], true)) {
+                $examined++;
+            }
+            $counts[$verdict] = ($counts[$verdict] ?? 0) + 1;
+            if ($verdict === 'recut' || $verdict === 'dry' || $verdict === 'skip') {
+                printf("%d\t%s\n", $ref, $verdict === 'skip' ? "skipped\t$error" : $verdict);
+            }
+            return [];
+        }, function (int $ref, ?array $boxes, ?string $error): void {
+        });
+        return ['run' => $run, 'counts' => $counts, 'examined' => $examined];
+        });
+        if ($recut === null) {
+            exit(1);
+        }
+        ['run' => $run, 'counts' => $counts, 'examined' => $examined] = $recut;
+        ksort($counts);
+        fwrite(STDERR, sprintf("Studio recut%s: %s; %d examined (limit %s)\n", $dry_run ? ' (dry run)' : '',
+            implode(', ', array_map(static fn($k, $v) => "$k $v", array_keys($counts), $counts)) ?: 'nothing to look at',
+            $examined, $limit === 0 ? 'none' : (string)$limit));
+        if ($run['stopped']) {
+            fwrite(STDERR, sprintf("product_recognition: %d photos in a row could not be read (last %d); stopped with %d not tried. Check the preview storage.\n",
+                PR_REGIONS_MAX_READ_ERRORS, $run['last'], $run['remaining']));
+            exit(1);
+        }
+        break;
+
     case '--cutout-features':
         $limit = (int)pr_bag_config()['batch'];
         foreach ($modes as $m) {
@@ -754,7 +810,7 @@ switch ($mode) {
 
     case '--help':
     case '-h':
-        fwrite(STDOUT, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--regions-backfill|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report [--values-file=FILE] [--dry-run]\n");
+        fwrite(STDOUT, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--regions-backfill|--regions-recut-studio|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report [--values-file=FILE] [--dry-run]\n");
         break;
 
     case '--sheet':
@@ -812,6 +868,6 @@ switch ($mode) {
 
     default:
         fwrite(STDERR, "Unknown mode: $mode\n");
-        fwrite(STDERR, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--regions-backfill|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report [--values-file=FILE] [--dry-run]\n");
+        fwrite(STDERR, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--regions-backfill|--regions-recut-studio|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report [--values-file=FILE] [--dry-run]\n");
         exit(1);
 }
