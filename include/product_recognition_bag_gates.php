@@ -1009,3 +1009,77 @@ function pr_bag_report_verdict(array $tally, int $min_hidden = 50): array
     }
     return ['ok' => $reasons === [], 'reasons' => $reasons];
 }
+
+/**
+ * What to tell a person (or the log) when the service did not give a usable answer. status is
+ * pr_bag_post_json's: 0 no answer, 4xx the service rejected the request, anything else it failed.
+ */
+function pr_bag_service_problem(int $status): string
+{
+    global $lang;
+    if ($status === 0) {
+        return (string)($lang['product_recognition_bag_service_no_answer'] ?? 'the service did not answer');
+    }
+    $key = $status >= 400 && $status < 500 ? 'product_recognition_bag_service_rejected' : 'product_recognition_bag_service_failed';
+    $fallback = $key === 'product_recognition_bag_service_rejected'
+        ? 'the service rejected the request (HTTP %d)' : 'the service failed (HTTP %d); see its log';
+    return sprintf((string)($lang[$key] ?? $fallback), $status);
+}
+
+/**
+ * Memory budget for the competitor pool. Each candidate is about 230 bytes of JSON on the wire and about
+ * 7.7 KB in the service (a 768-float vector and a 1152-float histogram, float32), and the service keeps the
+ * last two candidate lists, so 30,000 competitors is about 7 MB per request and about 460 MB held there.
+ * Below the cap nothing changes. Above it, a competitor is kept when it can still move a score:
+ *  - colorway gate (service pool 1): its product is one of the query photo's products (a seed's product, in
+ *    practice), or it has no product (product 0), which the service counts as a rival colorway for any query;
+ *  - pair gate (service pool 2): it sits on a non-empty shoot. The service ranks every candidate on the query's
+ *    shoot as a rival for the pair margin whatever its product or colorway, and queries (every current
+ *    cutout) can be on any shoot, so only competitors with no shoot are cut by this rule;
+ *  - it shares a colorway with a seed (a rival colorway for that seed's product).
+ * If the pool is still over the cap after that, nothing is dropped: dropping a rival raises a margin and can
+ * pass a false match, so the pass is refused (pr_bag_trim_competitors returns null) and writes nothing.
+ */
+const PR_BAG_COMPETITOR_CAP = 30000;
+
+/**
+ * The refusal text: how many competitors can still move a score, and the cap.
+ */
+function pr_bag_pool_problem(int $size, int $cap): string
+{
+    global $lang;
+    return sprintf((string)($lang['product_recognition_bag_pool_too_large']
+        ?? 'too many competitor photos can affect the scores (%1$d, the limit is %2$d); the run was stopped and nothing was written'), $size, $cap);
+}
+
+/**
+ * Bound the competitor pool. At or under the cap it is returned unchanged. Over it, competitors that cannot
+ * move any score are cut (see the budget above); if more than the cap remain, null is returned and $note says
+ * why, so the caller stops the pass instead of scoring against a partial pool.
+ *
+ * @param list<array<string,mixed>> $competitors
+ * @param list<array<string,mixed>> $seeds usable seeds; [] skips the relevance cut
+ * @param string|null $note set to the refusal text when null is returned, null otherwise
+ * @return list<array<string,mixed>>|null
+ */
+function pr_bag_trim_competitors(array $competitors, array $seeds = [], int $cap = PR_BAG_COMPETITOR_CAP, ?string &$note = null): ?array
+{
+    $note = null;
+    if (count($competitors) <= $cap) {
+        return $competitors;
+    }
+    if ($seeds !== []) {
+        $products = [];
+        $colorways = [];
+        foreach ($seeds as $seed) {
+            $products[(int)$seed['product']] = true;
+            $colorways[(int)$seed['colorway']] = true;
+        }
+        $competitors = array_values(array_filter($competitors, static fn(array $c): bool => (int)$c['product'] === 0 || (string)($c['shoot'] ?? '') !== '' || isset($products[(int)$c['product']]) || isset($colorways[(int)$c['colorway']])));
+    }
+    if (count($competitors) > $cap) {
+        $note = pr_bag_pool_problem(count($competitors), $cap);
+        return null;
+    }
+    return $competitors;
+}

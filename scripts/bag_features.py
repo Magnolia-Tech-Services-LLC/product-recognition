@@ -127,7 +127,25 @@ def _per_key(sims, kinds, keys):
     return out
 
 
-def match_queries(queries, cands, mix=MIX, near_copy=None):
+def stack_candidates(cands):
+    """Stack a candidate list once: {dino, hist, res, chk, prod, color, shoot, comp}.
+
+    match_queries stacks these on every call; the service builds this once per candidates_key and
+    passes it back as `stack` so each 300-query page skips the Python loop over every candidate.
+    """
+    return {
+        'dino': np.asarray([c['dino'] for c in cands]),
+        'hist': np.asarray([c['hist'] for c in cands]),
+        'res': np.array([c['resource'] for c in cands]),
+        'chk': np.array([c['checksum'] for c in cands], dtype=object),
+        'prod': np.array([c['product'] for c in cands]),
+        'color': np.array([c['colorway'] for c in cands]),
+        'shoot': np.array([c['shoot'] for c in cands], dtype=object),
+        'comp': np.array([c['kind'] == 'competitor' for c in cands], dtype=bool),
+    }
+
+
+def match_queries(queries, cands, mix=MIX, near_copy=None, stack=None):
     """Score query cutouts against seed and competitor cutouts. Gates are not applied here.
 
     queries: list of dicts {dino, hist, resource, checksum, shoot, products[, hide_colorway,
@@ -150,19 +168,18 @@ def match_queries(queries, cands, mix=MIX, near_copy=None):
     Each entry is {'all': best over seeds and competitors, 'seed': best over seeds or None,
     'ref': the seed that scored it, 'n': candidates in the key}. 'all' is what a rival key is
     judged by; only 'seed' can be a match.
+    stack: optional stack_candidates(cands), to reuse across calls with the same cands.
     """
     if not queries or not cands:
         return [{'colorway': {}, 'pair': {}} for _ in queries]
+    st = stack if stack is not None else stack_candidates(cands)
     sims = pair_scores([q['dino'] for q in queries], [q['hist'] for q in queries],
-                       [c['dino'] for c in cands], [c['hist'] for c in cands], mix)
+                       st['dino'], st['hist'], mix)
     cos = None
     if near_copy is not None:
-        cos = np.asarray([q['dino'] for q in queries]) @ np.asarray([c['dino'] for c in cands]).T
-    c_res = np.array([c['resource'] for c in cands])
-    c_chk = np.array([c['checksum'] for c in cands], dtype=object)
-    c_prod = np.array([c['product'] for c in cands])
-    c_color = np.array([c['colorway'] for c in cands])
-    c_shoot = np.array([c['shoot'] for c in cands], dtype=object)
+        cos = np.asarray([q['dino'] for q in queries]) @ st['dino'].T
+    c_res, c_chk, c_prod = st['res'], st['chk'], st['prod']
+    c_color, c_shoot = st['color'], st['shoot']
     kinds = [c['kind'] for c in cands]
     out = []
     for qi, q in enumerate(queries):
@@ -179,7 +196,7 @@ def match_queries(queries, cands, mix=MIX, near_copy=None):
         prods = set(int(p) for p in q['products'])
         # A competitor with no known product still says "this look is that colorway", so it counts
         # as a rival colorway for any query. Seeds always have a product.
-        unknown = (c_prod == 0) & np.array([k == 'competitor' for k in kinds], dtype=bool)
+        unknown = (c_prod == 0) & st['comp']
         pool = ok & (np.isin(c_prod, list(prods)) | unknown) if prods else np.zeros(len(cands), bool)
         if hide_cw:
             pool &= c_color != hide_cw

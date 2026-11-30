@@ -324,11 +324,13 @@ function pr_bag_load_shoots(array $resources, ?array $cfg = null): array
 }
 
 /**
- * POST a JSON body to the service. Null means it did not answer; callers stop, never guess.
+ * POST a JSON body to the service. status 0 means it did not answer at all (down, timed out); any other
+ * non-200 is the service answering with an error (400 a request it rejected, 500 a failure inside it).
+ * data is the decoded 200 body, null otherwise. Callers stop on a null data, never guess.
  *
- * @return array<string,mixed>|null
+ * @return array{status:int,data:?array<string,mixed>}
  */
-function pr_bag_post_json(string $path, array $body, int $timeout = 600): ?array
+function pr_bag_post_json(string $path, array $body, int $timeout = 600): array
 {
     $ch = curl_init(rtrim((string)$GLOBALS['product_recognition_service_url'], '/') . $path);
     $headers = ['Content-Type: application/json'];
@@ -350,10 +352,10 @@ function pr_bag_post_json(string $path, array $body, int $timeout = 600): ?array
     # No curl_close(): a no-op since PHP 8.0 and deprecated in 8.5. The handle frees on scope exit.
     if ($response === false || $status !== 200) {
         pr_bag_log("POST $path failed (HTTP $status) $err");
-        return null;
+        return ['status' => $response === false ? 0 : $status, 'data' => null];
     }
     $decoded = json_decode($response, true);
-    return is_array($decoded) ? $decoded : null;
+    return ['status' => is_array($decoded) ? 200 : 502, 'data' => is_array($decoded) ? $decoded : null];
 }
 
 /**
@@ -364,21 +366,23 @@ function pr_bag_post_json(string $path, array $body, int $timeout = 600): ?array
  * @param list<array<string,mixed>> $queries
  * @param list<array<string,mixed>> $candidates
  * @param array<string,mixed> $extra more request fields (near_copy)
- * @return array<string,mixed>|null the service's answer, null when it did not answer
+ * @return array<string,mixed> the service's answer ('results' set), or ['service_status' => int] when it gave none
+ *         (pr_bag_post_json's status: 0 it did not answer, 4xx it rejected the request, 5xx it failed)
  */
-function pr_bag_match_request(array $queries, array $candidates, array $extra = []): ?array
+function pr_bag_match_request(array $queries, array $candidates, array $extra = []): array
 {
     static $sent = [];
     $key = sha1((string)json_encode($candidates));
     $body = ['db' => (string)$GLOBALS['mysql_db'], 'queries' => $queries, 'candidates_key' => $key] + $extra;
-    $response = pr_bag_post_json('/match_bags', isset($sent[$key]) ? $body : $body + ['candidates' => $candidates]);
-    if (isset($response['unknown_candidates'])) {
-        $response = pr_bag_post_json('/match_bags', $body + ['candidates' => $candidates]);
+    $reply = pr_bag_post_json('/match_bags', isset($sent[$key]) ? $body : $body + ['candidates' => $candidates]);
+    if (isset($reply['data']['unknown_candidates'])) {
+        $reply = pr_bag_post_json('/match_bags', $body + ['candidates' => $candidates]);
     }
-    if ($response !== null && isset($response['results'])) {
+    if (is_array($reply['data']) && isset($reply['data']['results'])) {
         $sent[$key] = true;
+        return $reply['data'];
     }
-    return $response;
+    return ['service_status' => $reply['status'] === 200 ? 502 : $reply['status']];
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -1158,10 +1162,15 @@ function pr_bag_import_tags(array $rows, bool $dry_run = false): array
  * Cutouts that can only lower a margin: single-cutout photos with exactly one product and one
  * colorway. Photos that hold a seed are excluded (they are seeds, not rivals).
  *
+ * The pool is bounded (pr_bag_trim_competitors): the whole list goes to the service in one JSON body and
+ * is held there per run. Over the cap the pass is refused, never trimmed by dropping rivals.
+ *
  * @param array<int,true> $seed_resources
- * @return list<array<string,mixed>>
+ * @param list<array<string,mixed>> $seeds usable seeds (product, colorway); when given, an oversize pool is cut to the competitors that can still move a score
+ * @param string|null $refused set to the reason when the pool is still over the cap, and null is returned
+ * @return list<array<string,mixed>>|null null: too many to score against, the caller stops
  */
-function pr_bag_load_competitors(array $seed_resources, array $cfg): array
+function pr_bag_load_competitors(array $seed_resources, array $cfg, array $seeds = [], ?string &$refused = null): ?array
 {
     $cw_field = (int)$GLOBALS['product_recognition_colorway_field'];
     $out = [];
@@ -1197,7 +1206,11 @@ function pr_bag_load_competitors(array $seed_resources, array $cfg): array
                       'shoot' => $shoots[$resource] ?? '', 'ref' => 0];
         }
     }
-    return $out;
+    $trimmed = pr_bag_trim_competitors($out, $seeds, PR_BAG_COMPETITOR_CAP, $refused);
+    if ($refused !== null) {
+        pr_bag_log('competitor pool refused: ' . $refused);
+    }
+    return $trimmed;
 }
 
 /**
@@ -1266,7 +1279,7 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
 {
     $stats = ['seeds' => 0, 'ignored_seeds' => [], 'competitors' => 0, 'considered' => 0, 'opened' => 0,
               'updated' => 0, 'closed' => 0, 'blocked' => 0, 'stale' => 0, 'missing_features' => 0, 'unverified_features' => 0, 'failed_writes' => 0, 'check_failed' => 0, 'missing_candidates' => 0,
-              'service_down' => false, 'disabled' => false];
+              'service_down' => false, 'service_problem' => '', 'disabled' => false];
     pr_bag_arm_exceptions();
     if (!$dry_run) {
         pr_bag_prepare_tables();
@@ -1316,7 +1329,12 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
         $seed_cutouts[$seed['resource'] . ':' . $seed['region_index']] = true;
         $seed_resources[$seed['resource']] = true;
     }
-    $competitors = pr_bag_load_competitors($seed_resources, $cfg);
+    $competitors = pr_bag_load_competitors($seed_resources, $cfg, $seeds, $refused);
+    if ($competitors === null) {
+        # Nothing has been written to the match table yet; the run stops here.
+        $stats['error'] = $refused;
+        return $stats;
+    }
     $stats['competitors'] = count($competitors);
     $candidates = pr_bag_build_candidates($seeds, $competitors);
     # A seed still waiting for its features will be usable soon: what was found from it stays open.
@@ -1413,8 +1431,9 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
         }
         unset($q);
         $response = pr_bag_match_request($queries, $candidates);
-        if ($response === null || !isset($response['results']) || !is_array($response['results'])) {
+        if (!isset($response['results']) || !is_array($response['results'])) {
             $stats['service_down'] = true;
+            $stats['service_problem'] = pr_bag_service_problem((int)($response['service_status'] ?? 0));
             break;
         }
         $stats['missing_features'] += (int)($response['missing_queries'] ?? 0);
@@ -1953,7 +1972,12 @@ function pr_bag_report(callable $on_row): array
     foreach ($seeds as $seed) {
         $seed_resources[$seed['resource']] = true;
     }
-    $candidates = pr_bag_build_candidates($seeds, pr_bag_load_competitors($seed_resources, $cfg));
+    $competitors = pr_bag_load_competitors($seed_resources, $cfg, $seeds, $refused);
+    if ($competitors === null) {
+        $out['error'] = $refused;
+        return $out;
+    }
+    $candidates = pr_bag_build_candidates($seeds, $competitors);
     $modes = ['loo' => false, 'hidden' => true];
     $missing = 0;      # queries or candidates the service had no features for: the numbers below leave them out
     foreach ($modes as $mode => $hide) {
@@ -1963,8 +1987,8 @@ function pr_bag_report(callable $on_row): array
                 'shoot' => $s['shoot'], 'products' => [$s['product']], 'hide_colorway' => $hide ? $s['colorway'] : 0,
             ], $chunk);
             $response = pr_bag_match_request($queries, $candidates, ['near_copy' => 0.95]);
-            if ($response === null || !isset($response['results'])) {
-                $out['error'] = 'service did not answer';
+            if (!isset($response['results'])) {
+                $out['error'] = pr_bag_service_problem((int)($response['service_status'] ?? 0));
                 return $out;
             }
             $missing += (int)($response['missing_queries'] ?? 0) + (int)($response['missing_candidates'] ?? 0);
@@ -2123,75 +2147,97 @@ function pr_bag_panel_state(int $resource, string $checksum): array
 /**
  * Open matches for the review tab: the ones Accept can write first, then the blocked ones, each group
  * best first. Active resources the person can open only, as pr_open_suggestions does. Blocked is
- * worked out for every row before the page is cut, so a long run of blocked rows never hides an
- * acceptable one behind it; access is asked only as far down that order as the page reaches. total and
+ * worked out for every row up to the first acceptable row past the page (all of them when the acceptable
+ * ones run out), so a long run of blocked rows never hides an acceptable one behind it; rows are loaded a
+ * chunk at a time and access is asked only as far down that order as the page reaches. total and
  * acceptable count what was walked, and 'more' says there is a row beyond the page.
  *
  * @return array{rows:list<array<string,mixed>>,total:int,acceptable:int,more:bool}
  */
 function pr_bag_open_matches(int $limit = 100, int $offset = 0): array
 {
-    $rows = ps_query(
-        "SELECT m.ref, m.resource, m.region_index, m.file_checksum, m.bbox, m.similarity, m.margin, m.same_shoot, m.seed_ref, m.name_node,
-                m.colorway_node, nn.name AS product, cn.name AS colorway,
-                t.name_node AS seed_name_node, t.resource AS seed_resource, t.region_index AS seed_region, t.file_checksum AS seed_checksum,
-                t.bbox AS seed_bbox, sn.name AS seed_product, sc.name AS seed_colorway
-           FROM product_bag_match m
+    $from = "FROM product_bag_match m
            JOIN resource r ON r.ref = m.resource AND " . pr_bag_live_sql('r') . "
            JOIN product_bag_tag t ON t.ref = m.seed_ref
            JOIN node cn ON cn.ref = m.colorway_node
            JOIN node sn ON sn.ref = t.name_node JOIN node sc ON sc.ref = t.colorway_node
-           LEFT JOIN node nn ON nn.ref = m.name_node
-          WHERE m.state = 'open'
-          ORDER BY m.similarity DESC, m.ref"
-    );
-    $resources = array_values(array_unique(array_map(static fn(array $r): int => (int)$r['resource'], $rows)));
-    # Only matches whose cutout (file checksum + box) is still on the photo; shown at its current index.
-    $match_cuts = pr_bag_current_cutouts($resources);
-    $bound = [];
-    foreach (pr_bag_bind_rows($rows, $match_cuts) as $r) {
-        if ($r['bound'] === null || !$r['newest']) {
-            continue;
-        }
-        $r['region_index'] = $r['bound'];
-        $bound[] = $r;
-    }
-    # Order first, from the database alone (acceptable before blocked, best first), then walk that order and
-    # ask for access only as far as the page needs: one answer per photo, never one for every open row.
-    $states = pr_bag_load_photo_states(array_values(array_unique(array_map(static fn(array $r): int => (int)$r['resource'], $bound))));
-    $good = [];
-    $blocked = [];
+           LEFT JOIN node nn ON nn.ref = m.name_node";
+    # The order (best first) is read as ids alone, and everything heavy (the row, the current cutouts, the photo
+    # states, blocked) is loaded a chunk at a time and only as far as the page reaches: good rows are walked as
+    # they come, blocked ones wait, and the walk stops at the first good row past the page. A page near the top
+    # never loads the whole backlog.
+    $order = ps_query("SELECT m.ref, m.resource $from WHERE m.state = 'open' ORDER BY m.similarity DESC, m.ref");
     $product_leaves = pr_leaf_models();
     $colorway_leaves = pr_field_leaves((int)($GLOBALS['product_recognition_colorway_field'] ?? 0));
-    foreach ($bound as $r) {
-        $r['blocked'] = pr_bag_match_blocked($states[(int)$r['resource']], $r['name_node'] === null ? null : (int)$r['name_node'],
-                                             (int)$r['colorway_node'], (int)$r['seed_name_node'], $product_leaves, $colorway_leaves);
-        if ($r['blocked'] === '') {
-            $good[] = $r;
-        } else {
-            $blocked[] = $r;
-        }
-    }
     $access = [];
     $page = [];
     $seen = 0;
     $seen_good = 0;
     $more = false;
-    foreach (array_merge($good, $blocked) as $r) {
+    # Walk one row in display order: access first, then count it, then keep it when it is on the page.
+    # Returns false once a row past the page is found.
+    $walk = static function (array $r) use (&$access, &$page, &$seen, &$seen_good, &$more, $limit, $offset): bool {
         $res = (int)$r['resource'];
         $access[$res] ??= !function_exists('get_resource_access') || get_resource_access($res) <= 1;
         if (!$access[$res]) {
-            continue;
+            return true;
         }
         if ($seen >= max(0, $offset) + $limit) {
             $more = true;
-            break;
+            return false;
         }
         if ($seen >= max(0, $offset)) {
             $page[] = $r;
         }
         $seen++;
         $seen_good += $r['blocked'] === '' ? 1 : 0;
+        return true;
+    };
+    $blocked = [];
+    foreach (array_chunk($order, 500) as $chunk) {
+        $position = [];
+        foreach ($chunk as $at => $row) {
+            $position[(int)$row['ref']] = $at;
+        }
+        $resources = array_values(array_unique(array_map(static fn(array $r): int => (int)$r['resource'], $chunk)));
+        $marks = pr_bag_marks($resources);
+        # Every open row of these photos, not only the chunk's: 'newest' compares rows of one photo, which can
+        # sit in different chunks. Only the chunk's own rows are kept.
+        $rows = ps_query(
+            "SELECT m.ref, m.resource, m.region_index, m.file_checksum, m.bbox, m.similarity, m.margin, m.same_shoot, m.seed_ref, m.name_node,
+                    m.colorway_node, nn.name AS product, cn.name AS colorway,
+                    t.name_node AS seed_name_node, t.resource AS seed_resource, t.region_index AS seed_region, t.file_checksum AS seed_checksum,
+                    t.bbox AS seed_bbox, sn.name AS seed_product, sc.name AS seed_colorway
+               $from
+              WHERE m.state = 'open' AND m.resource IN ($marks)
+              ORDER BY m.similarity DESC, m.ref",
+            pr_bag_int_params($resources)
+        );
+        # Only matches whose cutout (file checksum + box) is still on the photo; shown at its current index.
+        $bound = [];
+        foreach (pr_bag_bind_rows($rows, pr_bag_current_cutouts($resources)) as $r) {
+            if ($r['bound'] === null || !$r['newest'] || !isset($position[(int)$r['ref']])) {
+                continue;
+            }
+            $r['region_index'] = $r['bound'];
+            $bound[$position[(int)$r['ref']]] = $r;
+        }
+        ksort($bound);
+        $states = pr_bag_load_photo_states(array_values(array_unique(array_map(static fn(array $r): int => (int)$r['resource'], $bound))));
+        foreach ($bound as $r) {
+            $r['blocked'] = pr_bag_match_blocked($states[(int)$r['resource']], $r['name_node'] === null ? null : (int)$r['name_node'],
+                                                 (int)$r['colorway_node'], (int)$r['seed_name_node'], $product_leaves, $colorway_leaves);
+            if ($r['blocked'] !== '') {
+                $blocked[] = $r;
+            } elseif (!$walk($r)) {
+                break 2;
+            }
+        }
+    }
+    foreach ($more ? [] : $blocked as $r) {
+        if (!$walk($r)) {
+            break;
+        }
     }
     $seed_cuts = pr_bag_current_cutouts(array_values(array_unique(array_map(static fn(array $r): int => (int)$r['seed_resource'], $page))));
     $cfg = pr_bag_config();

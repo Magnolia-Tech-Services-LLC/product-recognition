@@ -828,10 +828,45 @@ pr_check("wiring: every writing CLI mode creates the tables and checks the UNIQU
          && str_contains($bag_fn('pr_bag_load_cutout_page'), 'pr_bag_live_sql') && str_contains($bag_feat, 'pr_bag_live_sql'));
 pr_check("wiring: the panel and the review tab compute blocked with the same function, the panel hides Accept on a blocked match, and the tab cuts its page after blocked is known",
          str_contains($bag_fn('pr_bag_panel_state'), 'pr_bag_match_blocked(') && str_contains($bag_fn('pr_bag_open_matches'), 'pr_bag_match_blocked(')
-         && preg_match('/pr_bag_match_blocked\(.*?foreach \(array_merge\(\$good, \$blocked\) as \$r\).*?get_resource_access\(.*?\$more = true;/s', $bag_fn('pr_bag_open_matches')) === 1
+         && preg_match('/\$walk = static function.*?get_resource_access\(.*?\$more = true;.*?pr_bag_match_blocked\(.*?\$walk\(\$r\).*?foreach \(\$more \? \[\] : \$blocked as \$r\)/s', $bag_fn('pr_bag_open_matches')) === 1
          && substr_count($bag_fn('pr_bag_open_matches'), 'get_resource_access(') === 2
-         && strpos($bag_fn('pr_bag_open_matches'), 'get_resource_access(') > strpos($bag_fn('pr_bag_open_matches'), 'pr_bag_match_blocked(')
          && str_contains($bag_src('hooks/view.php'), "\$bag_action === 'bag_accept' && \$bag_here['match']['blocked'] !== ''"));
+pr_check("wiring: the review tab loads its rows a chunk at a time (ids first, then rows, cutouts and states per 500) and never the whole backlog at once",
+         preg_match("/ps_query\\(\"SELECT m.ref, m.resource \\\$from WHERE m.state = 'open' ORDER BY m.similarity DESC, m.ref\"\\).*?array_chunk\\(\\\$order, 500\\).*?m.resource IN \\(\\\$marks\\).*?pr_bag_load_photo_states\\(/s", $bag_fn('pr_bag_open_matches')) === 1
+         && substr_count($bag_fn('pr_bag_open_matches'), 'pr_bag_load_photo_states(') === 1);
+pr_check("wiring: a failed /match_bags keeps its HTTP status (0 no answer, 4xx rejected, else failed) and the callers say which",
+         str_contains($bag_fn('pr_bag_post_json'), "'status' =>") && str_contains($bag_fn('pr_bag_match_request'), "'service_status'")
+         && substr_count($bag_match_src, 'pr_bag_service_problem(') === 2
+         && pr_bag_service_problem(0) !== pr_bag_service_problem(400) && pr_bag_service_problem(400) !== pr_bag_service_problem(500)
+         && str_contains(pr_bag_service_problem(500), '500') && str_contains(pr_bag_service_problem(400), '400'));
+$bag_pool = static fn(int $n): array => array_map(static fn(int $i): array => ['resource' => $i, 'region_index' => 0, 'checksum' => 'c', 'kind' => 'competitor',
+                                                   'product' => $i % 3 === 0 ? 7 : 100 + $i, 'colorway' => $i % 5 === 0 ? 2 : 1000 + $i, 'shoot' => '', 'ref' => 0], range(1, $n));
+$bag_seeds = [['product' => 7, 'colorway' => 2]];
+pr_check("competitor pool: at or under the cap nothing is cut",
+         pr_bag_trim_competitors($bag_pool(50), $bag_seeds, 50) === $bag_pool(50));
+$bag_cut = pr_bag_trim_competitors($bag_pool(100), $bag_seeds, 50);
+pr_check("competitor pool: over the cap it keeps the competitors that share a product or colorway with a seed",
+         count($bag_cut) === 47 && array_reduce($bag_cut, static fn(bool $ok, array $c): bool => $ok && ($c['product'] === 7 || $c['colorway'] === 2), true));
+$bag_hard = pr_bag_trim_competitors($bag_pool(100), $bag_seeds, 10);
+$bag_shooted = array_map(static fn(array $c): array => $c['resource'] % 10 === 1 ? ['shoot' => '10,20'] + $c : $c, $bag_pool(100));
+$bag_kept = pr_bag_trim_competitors($bag_shooted, $bag_seeds, 60);
+pr_check("competitor pool: a competitor on a shoot is kept even when its product and colorway are unrelated to every seed (it is a pair-margin rival)",
+         count(array_filter($bag_kept, static fn(array $c): bool => $c['resource'] % 10 === 1 && $c['product'] !== 7 && $c['colorway'] !== 2)) > 0
+         && count(array_filter($bag_cut, static fn(array $c): bool => $c['resource'] % 10 === 1 && $c['product'] !== 7 && $c['colorway'] !== 2)) === 0);
+$bag_note = null;
+pr_check("competitor pool: still over the cap after the relevance cut, the pass is refused (null) with a message naming the size and the cap, and nothing is dropped",
+         $bag_hard === null && pr_bag_trim_competitors($bag_pool(100), $bag_seeds, 10, $bag_note) === null
+         && str_contains((string)$bag_note, '47') && str_contains((string)$bag_note, '10') && !str_contains((string)$bag_note, "\u{2014}"));
+$bag_note = 'x';
+pr_check("competitor pool: under the cap the pool is returned unchanged and no message is set",
+         pr_bag_trim_competitors($bag_pool(100), $bag_seeds, 100, $bag_note) === $bag_pool(100) && $bag_note === null);
+pr_check("competitor pool: with no seeds given an over-cap pool is refused, not cut",
+         pr_bag_trim_competitors($bag_pool(100), [], 40) === null);
+pr_check("wiring: a refused pool stops --bag-match before anything is written, and the report; the CLI prints it on stderr and exits 1",
+         preg_match('/pr_bag_load_competitors\(.*?\$refused\);\s*if \(\$competitors === null\) \{[^}]*\$stats\[.error.\] = \$refused;\s*return \$stats;/s', $bag_fn('pr_bag_run_match')) === 1
+         && preg_match('/pr_bag_load_competitors\(.*?\$refused\);\s*if \(\$competitors === null\) \{\s*\$out\[.error.\] = \$refused;/s', $bag_fn('pr_bag_report')) === 1
+         && preg_match("/case '--bag-match':.*?\\\$stats\['error'\].*?STDERR.*?exit\(1\);/s", $bag_src('scripts/product_recognition_cli.php')) === 1
+         && strpos($bag_fn('pr_bag_run_match'), 'pr_bag_load_competitors(') < strpos($bag_fn('pr_bag_run_match'), 'pr_bag_enact('));
 pr_check("wiring: the not-ready message names the CLI modes",
          preg_match('/product_recognition_bag_no_tables"\] = "[^"]*--cutout-features or --all/', $bag_src('languages/en.php')) === 1);
 
@@ -904,6 +939,11 @@ $bag_missing = array_values(array_filter(array_unique($bag_used), static fn(stri
 foreach (['colorway', 'pair'] as $bag_gate) {
     if (!isset($bag_lang['product_recognition_bag_gate_' . $bag_gate])) {
         $bag_missing[] = 'product_recognition_bag_gate_' . $bag_gate;
+    }
+}
+foreach (['service_no_answer', 'service_rejected', 'service_failed', 'pool_too_large'] as $bag_reason) {
+    if (!isset($bag_lang['product_recognition_bag_' . $bag_reason])) {
+        $bag_missing[] = 'product_recognition_bag_' . $bag_reason;
     }
 }
 foreach (['other_name', 'other_colorway', 'no_product', 'product_changed', 'product_gone', 'colorway_gone', 'no_colorway'] as $bag_reason) {

@@ -148,6 +148,22 @@ check("match_bags: a later page sends the candidate key only and gets the same s
 r3 = client.post("/match_bags", json=dict(later, candidates_key="other")).json()
 check("match_bags: an unknown key is answered so the caller resends the list",
       r3 == {"unknown_candidates": True})
+# Cache: the built candidate stack is reused, so a later page reads only its own queries from MySQL.
+SQL.clear()
+client.post("/match_bags", json=dict(keyed, candidates_key="run2"))
+first_ids = {i for _, p in SQL for i in p}
+SQL.clear()
+r4 = client.post("/match_bags", json={k: v for k, v in dict(keyed, candidates_key="run2").items() if k != "candidates"}).json()
+later_ids = {i for _, p in SQL for i in p}
+check("match_bags: first page reads candidates and queries, a later page only its queries",
+      {20, 30, 99} <= first_ids and later_ids == {10, 50, 40} and r4["results"] == r1["results"]
+      and r4["missing_candidates"] == r1["missing_candidates"])
+for k in ("k1", "k2", "k3"):
+    svc._remember_candidates(k, [])
+check("match_bags: the candidate cache keeps only the last keys",
+      len(svc._cand_cache) <= svc._CAND_KEEP and "k1" not in svc._cand_cache and "k3" in svc._cand_cache)
+check("match_bags: the MySQL read is outside the torch lock",
+      "_load_cutout_features" not in open(svc.__file__).read().split("def _match_bags_locked")[1].split("@app.post")[0])
 check("match_bags: runs under the torch lock (it must not overlap /segment or /vector)",
       "with _torch_lock" in open(svc.__file__).read().split("def match_bags")[1].split("def _match_bags_locked")[0])
 check("match_bags: the pair pool is keyed product|colorway on the query's shoot",
