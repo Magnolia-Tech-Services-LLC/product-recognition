@@ -6,6 +6,7 @@
  *   php product_recognition_cli.php --report
  *   php product_recognition_cli.php --references [--dry-run]
  *   php product_recognition_cli.php --catalog [--resource=N] [--dry-run]
+ *   php product_recognition_cli.php --catalog --values-file=FILE [--dry-run]   # from the Master Product List
  *   php product_recognition_cli.php --paths
  *   php product_recognition_cli.php --backfill [--limit=N] [--dry-run]
  *   php product_recognition_cli.php --calibrate [--dry-run]
@@ -18,7 +19,10 @@
  *   php product_recognition_cli.php --regions --resource=N [--resource=M ...]
  *   php product_recognition_cli.php --migrate-family [--dry-run]
  *   php product_recognition_cli.php --accept-certain [--dry-run]
- *   php product_recognition_cli.php --sheet [--dry-run]
+ *   php product_recognition_cli.php --sheet [--values-file=FILE] [--dry-run]
+ *
+ * --values-file=FILE: a Google `values:batchGet` response body (valueRanges[0] = 'MPL - Sellable'!A2:F,
+ * valueRanges[1] = 'MPL - SMU'!A2:F), for a DAM with no Google credential. No network call is made.
  *   php product_recognition_cli.php --studio-seed [--dry-run]
  *   php product_recognition_cli.php --cutout-features [--limit=N] [--dry-run]
  *   php product_recognition_cli.php --import-bag-tags=FILE [--dry-run]   # JSON rows, see below
@@ -40,6 +44,17 @@ $dry_run = in_array('--dry-run', $modes, true);
 $mode = $modes[0] ?? '--help';
 # --import-bag-tags=FILE carries its argument in the mode itself.
 $import_file = '';
+# --values-file=FILE: read the Master Product List from a saved batchGet body, not Google.
+$values_file = null;
+foreach ($modes as $arg) {
+    if (str_starts_with($arg, '--values-file=')) {
+        $values_file = substr($arg, strlen('--values-file='));
+    }
+}
+if ($values_file !== null && ($values_file === '' || !is_file($values_file))) {
+    fwrite(STDERR, "product_recognition: --values-file is not a readable file\n");
+    exit(1);
+}
 if (str_starts_with($mode, '--import-bag-tags=')) {
     $import_file = substr($mode, strlen('--import-bag-tags='));
     $mode = '--import-bag-tags';
@@ -213,7 +228,9 @@ switch ($mode) {
                 $resource = (int)$m[1];
             }
         }
-        $stats = $pr_cli_run(fn() => pr_sync_catalog($dry_run, $resource));
+        $stats = $pr_cli_run(fn() => $values_file !== null
+            ? pr_sync_catalog_from_sheet($values_file, $dry_run)
+            : pr_sync_catalog($dry_run, $resource));
         if ($stats === null) {
             exit(0);
         }
@@ -221,12 +238,19 @@ switch ($mode) {
             fwrite(STDERR, "Catalogue ingest failed: {$stats['error']}\n");
             exit(1);
         }
-        printf("Read SKU sheet from resource %d\n", $stats['source']);
+        if ($values_file !== null) {
+            printf("Read Master Product List from %s\n", $values_file);
+        } else {
+            printf("Read SKU sheet from resource %d\n", $stats['source']);
+        }
         printf("Parsed %d SKUs across %d sections\n", $stats['parsed'], count($stats['sections']));
         printf("  added     %d\n  updated   %d\n  unchanged %d\n",
                $stats['added'], $stats['updated'], $stats['unchanged']);
         foreach ($stats['sections'] as $section => $n) {
             printf("  %-40s %3d\n", $section, $n);
+        }
+        foreach ($stats['skipped'] ?? [] as $why => $n) {
+            printf("  left out: %-32s %3d\n", $why, $n);
         }
         if (isset($stats['nodes_model_created'])) {
             printf(
@@ -673,11 +697,11 @@ switch ($mode) {
 
     case '--help':
     case '-h':
-        fwrite(STDOUT, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report [--dry-run]\n");
+        fwrite(STDOUT, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report [--values-file=FILE] [--dry-run]\n");
         break;
 
     case '--sheet':
-        $stats = $pr_cli_run(fn() => pr_import_master_sheet($dry_run));
+        $stats = $pr_cli_run(fn() => pr_import_master_sheet($dry_run, $values_file));
         if ($stats === null) {
             exit(0);
         }
@@ -731,6 +755,6 @@ switch ($mode) {
 
     default:
         fwrite(STDERR, "Unknown mode: $mode\n");
-        fwrite(STDERR, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report [--dry-run]\n");
+        fwrite(STDERR, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report [--values-file=FILE] [--dry-run]\n");
         exit(1);
 }

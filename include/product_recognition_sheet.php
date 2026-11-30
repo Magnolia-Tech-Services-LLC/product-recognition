@@ -406,8 +406,37 @@ function pr_fetch_master_sheet(): array
     }
     $body = json_decode($http['body'], true);
     $value_ranges = is_array($body) ? ($body['valueRanges'] ?? null) : null;
-    if (!is_array($value_ranges) || count($value_ranges) < 2) {
-        return ['error' => 'sheet fetch failed', 'rows' => [], 'sellable' => 0, 'smu' => 0, 'hash' => ''];
+    return pr_sheet_rows_from_value_ranges(is_array($value_ranges) ? $value_ranges : []);
+}
+
+/**
+ * Read a saved Google `values:batchGet` response body (the same JSON the HTTP path
+ * receives) so the sheet can be imported where no Google credential exists.
+ *
+ * @return array{error:?string,rows:array,sellable:int,smu:int,hash:string}
+ */
+function pr_sheet_rows_from_file(string $path): array
+{
+    $raw = is_file($path) ? file_get_contents($path) : false;
+    $body = is_string($raw) ? json_decode($raw, true) : null;
+    $value_ranges = is_array($body) ? ($body['valueRanges'] ?? null) : null;
+    if (!is_array($value_ranges)) {
+        return ['error' => 'values file is not a batchGet response', 'rows' => [], 'sellable' => 0, 'smu' => 0, 'hash' => ''];
+    }
+    return pr_sheet_rows_from_value_ranges($value_ranges);
+}
+
+/**
+ * Build sheet rows from `valueRanges`: [0] = 'MPL - Sellable'!A2:F, [1] = 'MPL - SMU'!A2:F.
+ * Shared by the HTTP fetch and the file source, so both dedupe and hash the same way.
+ *
+ * @return array{error:?string,rows:array,sellable:int,smu:int,hash:string}
+ */
+function pr_sheet_rows_from_value_ranges(array $value_ranges): array
+{
+    $fail = ['error' => 'sheet fetch failed', 'rows' => [], 'sellable' => 0, 'smu' => 0, 'hash' => ''];
+    if (count($value_ranges) < 2) {
+        return $fail;
     }
     $rows = [];
     $seen = [];
@@ -416,7 +445,7 @@ function pr_fetch_master_sheet(): array
     foreach ([0 => 'sellable', 1 => 'smu'] as $i => $source) {
         $values = $value_ranges[$i]['values'] ?? [];
         if (!is_array($values)) {
-            return ['error' => 'sheet fetch failed', 'rows' => [], 'sellable' => 0, 'smu' => 0, 'hash' => ''];
+            return $fail;
         }
         foreach ($values as $value) {
             if (!is_array($value)) {
@@ -451,6 +480,77 @@ function pr_fetch_master_sheet(): array
         }
     }
     return ['error' => null, 'rows' => $rows, 'sellable' => $sellable, 'smu' => $smu, 'hash' => pr_sheet_hash($rows)];
+}
+
+/**
+ * Sheet categories whose Product Name reads "MODEL - Colorway". Left out on purpose: Apparel
+ * (size tails), Golf Clubs / Golf Set, and Accessories (gloves, patches and headcovers end in a
+ * size, country or club, not a colorway). Accessories need a rule of their own before they join.
+ */
+const PR_SHEET_CATALOG_CATEGORIES = ['Golf Bags', 'Soft Goods', 'Headwear', 'Sunday Snow'];
+
+/**
+ * Map sellable sheet rows onto `product_catalog` rows, keyed by SKU.
+ *
+ * Same shape the PDF ingest writes (pr_split_product): model_text is the text before the first
+ * spaced " - ", uppercased (`LOMA`, `BIG RIG`, `S-CLASS LOMA`); colorway_text is everything after
+ * it (`Evergreen`, `Bob Marley - Black`), never the Color column (`Green/White`). Only the first
+ * spaced separator splits, so a hyphenated model (`S-CLASS`) stays whole. A leading "(...)" tag
+ * on the model (`(COSTCO USA DROPSHIP)`) is a channel, not part of the model, and is dropped.
+ *
+ * A row is left out, and counted under its reason, when it is not sellable, its category is not
+ * in PR_SHEET_CATALOG_CATEGORIES, it has no SKU, or its name has no spaced separator (no colorway
+ * to record). The first row for a SKU wins.
+ *
+ * @param list<array<string,string>> $sheet_rows rows from pr_sheet_rows_from_value_ranges()
+ * @return array{rows:array<string,array<string,string>>,skipped:array<string,int>}
+ */
+function pr_catalog_rows_from_sheet(array $sheet_rows): array
+{
+    $rows = [];
+    $skipped = [];
+    foreach ($sheet_rows as $r) {
+        $reason = '';
+        $parts = [];
+        if (($r['source'] ?? '') !== 'sellable') {
+            $reason = 'not sellable';
+        } elseif (!in_array($r['category'], PR_SHEET_CATALOG_CATEGORIES, true)) {
+            $reason = 'category not catalogued';
+        } elseif ($r['sku'] === '' || strlen($r['sku']) > 32) {
+            $reason = 'no usable SKU';
+        } else {
+            $parts = preg_split('/\s+-\s+/', $r['product_name'], 2) ?: [];
+            if (count($parts) < 2) {
+                $reason = 'no model - colorway separator';
+            } else {
+                $model = trim((string)preg_replace('/^\([^)]*\)\s*/', '', $parts[0]));
+                $colorway = trim($parts[1]);
+                if ($model === '' || $colorway === '') {
+                    $reason = 'no model - colorway separator';
+                }
+            }
+        }
+        if ($reason === '' && isset($rows[$r['sku']])) {
+            $reason = 'duplicate SKU';
+        }
+        if ($reason !== '') {
+            $skipped[$reason] = ($skipped[$reason] ?? 0) + 1;
+            continue;
+        }
+        $status = strtolower($r['status']);
+        $rows[$r['sku']] = [
+            'sku' => $r['sku'],
+            'section' => $r['category'],
+            'product' => $r['product_name'],
+            'model_text' => mb_strtoupper($model, 'UTF-8'),
+            'colorway_text' => $colorway,
+            'category' => $r['category'],
+            'family' => $r['family'],
+            'status' => $status === '' ? 'active' : substr($status, 0, 32),
+        ];
+    }
+    ksort($skipped);
+    return ['rows' => $rows, 'skipped' => $skipped];
 }
 
 /** Primary key of one product_sheet_row. Two sheet rows with the same key are one row. */
@@ -535,7 +635,7 @@ function pr_sheet_http(string $url, string $method, ?string $body, array $header
 /**
  * @return array{added:int,updated:int,removed:int,unchanged:int,imported:int,skipped:int,sellable:int,smu:int,error:?string}
  */
-function pr_import_master_sheet(bool $dry_run): array
+function pr_import_master_sheet(bool $dry_run, ?string $values_file = null): array
 {
     $stats = [
         'added' => 0, 'updated' => 0, 'removed' => 0, 'unchanged' => 0,
@@ -550,7 +650,7 @@ function pr_import_master_sheet(bool $dry_run): array
         $stats['error'] = 'sheet table missing';
         return $stats;
     }
-    $fetch = pr_fetch_master_sheet();
+    $fetch = $values_file !== null ? pr_sheet_rows_from_file($values_file) : pr_fetch_master_sheet();
     $stats['sellable'] = $fetch['sellable'];
     $stats['smu'] = $fetch['smu'];
     if ($fetch['error'] !== null) {

@@ -1,0 +1,184 @@
+{
+ "valueRanges": [
+  {
+   "range": "'MPL - Sellable'!A2:F",
+   "majorDimension": "ROWS",
+   "values": [
+    [
+     "Accessories",
+     "CLBAG101",
+     "BIG FROSTY - Black",
+     "Big Frosty",
+     "Black",
+     "Active"
+    ],
+    [
+     "Apparel",
+     "CT100-FRB-L",
+     "CLASSIC TEE - Friars Brown - Large",
+     "T-shirt",
+     "Brown",
+     "Depleting"
+    ],
+    [
+     "Golf Bags",
+     "BAG603-CB-TA",
+     "(COSTCO USA DROPSHIP) PACIFIC CART BAG - Toasted Almond",
+     "Pacific Cart Bag",
+     "Toasted Almond",
+     "Depleting"
+    ],
+    [
+     "Golf Bags",
+     "BAG701-GNY",
+     "BIG RIG - Augusta",
+     "Big Rig",
+     "Green/Yellow",
+     "Depleting"
+    ],
+    [
+     "Golf Bags",
+     "BAG701-EVG",
+     "BIG RIG - Evergreen",
+     "Big Rig",
+     "Green/White",
+     "Active"
+    ],
+    [
+     "Golf Bags",
+     "BAG301-EVG",
+     "EL CAMINO - Evergreen",
+     "El Camino",
+     "Green/White",
+     "Active"
+    ],
+    [
+     "Golf Bags",
+     "BAG301-GNY",
+     "EL CAMINO - Grellow",
+     "El Camino",
+     "Green/Yellow",
+     "Depleting"
+    ],
+    [
+     "Golf Bags",
+     "BAG101-BM-BLK",
+     "LOMA - Bob Marley - Black",
+     "Loma",
+     "Black / Rasta Webbing",
+     "Active"
+    ],
+    [
+     "Golf Bags",
+     "BAG101-EVG",
+     "LOMA - Evergreen",
+     "Loma",
+     "Green/White",
+     "Active"
+    ],
+    [
+     "Golf Bags",
+     "BAG132",
+     "LOMA - Lavender",
+     "Loma",
+     "Lavender",
+     "Depleting"
+    ],
+    [
+     "Golf Bags",
+     "BAG101",
+     "LOMA - Matte Black",
+     "Loma",
+     "Matte Black",
+     "Active"
+    ],
+    [
+     "Golf Bags",
+     "BAG401-EVG",
+     "RYDER - Evergreen",
+     "Ryder",
+     "Green/White",
+     "Active"
+    ],
+    [
+     "Golf Bags",
+     "BAG101-CRM",
+     "S-CLASS LOMA - Cream",
+     "Loma",
+     "Cream",
+     "Active"
+    ],
+    [
+     "Golf Clubs",
+     "COS-PY-KC",
+     "PACIFIC YOUTH Golf Clubs",
+     "Pacific Youth",
+     "Black Matte/White Gloss",
+     "Active"
+    ],
+    [
+     "Golf Set",
+     "COS-PY-SET",
+     "PACIFIC YOUTH Golf Set",
+     "Pacific Youth",
+     "-",
+     "Active"
+    ],
+    [
+     "Headwear",
+     "HAT123",
+     "DAD HAT - Black",
+     "Dad Hats",
+     "Black",
+     "Depleting"
+    ],
+    [
+     "Soft Goods",
+     "BPACK101-BLK",
+     "BALBOA 24L BACKPACK - Matte Black",
+     "Balboa",
+     "Black",
+     "Depleting"
+    ],
+    [
+     "Sunday Snow",
+     "VST101-BLK",
+     "CHESTY - Outdoor Vest - Black",
+     "Sunday Snow",
+     "Black",
+     "Active"
+    ],
+    [
+     "Golf Bags",
+     "BAG101-EVG",
+     "LOMA - Evergreen",
+     "Loma",
+     "Green/White",
+     "Active"
+    ]
+   ]
+  },
+  {
+   "range": "'MPL - SMU'!A2:F",
+   "majorDimension": "ROWS",
+   "values": [
+    [
+     "SMU",
+     "ACC101-TJM-MOB",
+     "TJ MAXX - Golf Ball and Tee Holder - Mossy Oak",
+     "Promotional",
+     "Original Bottomland Mossy Oak",
+     "Active"
+    ],
+    [
+     "SMU",
+     "ACC201-TJM-BMR",
+     "TJX - 12pc Ball Marker Set",
+     "Promotional",
+     "Holiday Themed",
+     "Active"
+    ]
+   ]
+  }
+ ]
+}

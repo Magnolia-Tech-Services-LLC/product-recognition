@@ -2721,22 +2721,84 @@ function pr_sync_catalog(bool $dry_run = false, ?int $resource = null): array
                 'sections' => [], 'error' => 'no readable SKU sheet found'];
     }
 
+    $stats = pr_catalog_apply_rows($source['rows'], $source['resource'], $dry_run,
+        ['section', 'product', 'model_text', 'colorway_text', 'upc', 'description']);
+    return pr_catalog_finish($stats, $dry_run);
+}
+
+/**
+ * Bring `product_catalog` into step with the Master Product List (sellable rows), read from a
+ * saved `values:batchGet` file. Same add/update-never-delete rules as the PDF ingest, and the
+ * same node sync. An existing SKU keeps its section, UPC and description (the sheet has none
+ * of the last two); its source_resource becomes 0, which pages/catalog.php reads as "no
+ * resource". Mapping rules are in pr_catalog_rows_from_sheet().
+ *
+ * @return array stats, as pr_sync_catalog() plus `skipped` (reason => count)
+ */
+function pr_sync_catalog_from_sheet(string $values_file, bool $dry_run = false): array
+{
+    $fetch = pr_sheet_rows_from_file($values_file);
+    $empty = ['source' => 0, 'parsed' => 0, 'added' => 0, 'updated' => 0, 'unchanged' => 0,
+              'sections' => [], 'skipped' => [], 'error' => $fetch['error']];
+    if ($fetch['error'] === null) {
+        $refused = pr_sheet_pull_refused(0, $fetch['sellable'], true);
+        if ($refused !== null) {
+            $empty['error'] = $refused;
+        }
+    }
+    if ($empty['error'] !== null) {
+        return $empty;
+    }
+    $mapped = pr_catalog_rows_from_sheet($fetch['rows']);
+    if ($mapped['rows'] === []) {
+        $empty['error'] = 'no catalogable rows in the sheet';
+        return $empty;
+    }
+    foreach (ps_query("SELECT sku, section FROM product_catalog") as $row) {
+        if (isset($mapped['rows'][$row['sku']]) && (string)$row['section'] !== '') {
+            $mapped['rows'][$row['sku']]['section'] = (string)$row['section'];
+        }
+    }
+    $stats = pr_catalog_apply_rows($mapped['rows'], 0, $dry_run,
+        ['section', 'product', 'model_text', 'colorway_text', 'category', 'family', 'status']);
+    $stats['skipped'] = $mapped['skipped'];
+    return pr_catalog_finish($stats, $dry_run);
+}
+
+/** Section tallies and the node sync, shared by both catalog sources. */
+function pr_catalog_finish(array $stats, bool $dry_run): array
+{
+    ksort($stats['sections']);
+    $node_stats = pr_sync_catalog_nodes($dry_run);
+    foreach ($node_stats as $key => $value) {
+        $stats['nodes_' . $key] = $value;
+    }
+    return $stats;
+}
+
+/**
+ * Add new SKUs and update changed ones; never delete. Only `$cols` are compared and written
+ * on an update, so a source that does not carry a column (UPC from the sheet) leaves it alone.
+ *
+ * @param array<string,array<string,mixed>> $rows keyed by SKU
+ * @param list<string> $cols constant column names, not user input
+ */
+function pr_catalog_apply_rows(array $rows, int $source_resource, bool $dry_run, array $cols): array
+{
     $existing = [];
-    foreach (ps_query("SELECT sku, section, product, model_text, colorway_text, upc, description
-                         FROM product_catalog") as $row) {
+    foreach (ps_query("SELECT * FROM product_catalog") as $row) {
         $existing[$row['sku']] = $row;
     }
-
-    $stats = ['source' => $source['resource'], 'parsed' => count($source['rows']),
+    $stats = ['source' => $source_resource, 'parsed' => count($rows),
               'added' => 0, 'updated' => 0, 'unchanged' => 0, 'sections' => [], 'error' => null];
 
-    foreach ($source['rows'] as $sku => $row) {
+    foreach ($rows as $sku => $row) {
         $stats['sections'][$row['section']] = ($stats['sections'][$row['section']] ?? 0) + 1;
         $current = $existing[$sku] ?? null;
 
         if ($current !== null) {
             $same = true;
-            foreach (['section', 'product', 'model_text', 'colorway_text', 'upc', 'description'] as $col) {
+            foreach ($cols as $col) {
                 if ((string)$current[$col] !== (string)$row[$col]) {
                     $same = false;
                     break;
@@ -2748,33 +2810,30 @@ function pr_sync_catalog(bool $dry_run = false, ?int $resource = null): array
             }
             $stats['updated']++;
             if (!$dry_run) {
-                ps_query("UPDATE product_catalog
-                             SET section = ?, product = ?, model_text = ?, colorway_text = ?,
-                                 upc = ?, description = ?, source_resource = ?, updated = NOW()
-                           WHERE sku = ?",
-                         array("s", $row['section'], "s", $row['product'], "s", $row['model_text'],
-                               "s", $row['colorway_text'], "s", $row['upc'], "s", $row['description'],
-                               "i", $source['resource'], "s", $sku));
+                $set = [];
+                $params = [];
+                foreach ($cols as $col) {
+                    $set[] = "$col = ?";
+                    array_push($params, "s", $row[$col]);
+                }
+                array_push($params, "i", $source_resource, "s", $sku);
+                ps_query("UPDATE product_catalog SET " . implode(", ", $set)
+                         . ", source_resource = ?, updated = NOW() WHERE sku = ?", $params);
             }
             continue;
         }
 
         $stats['added']++;
         if (!$dry_run) {
-            ps_query("INSERT INTO product_catalog
-                          (sku, section, product, model_text, colorway_text, upc, description,
-                           source_resource, updated)
-                      VALUES (?,?,?,?,?,?,?,?,NOW())",
-                     array("s", $sku, "s", $row['section'], "s", $row['product'],
-                           "s", $row['model_text'], "s", $row['colorway_text'], "s", $row['upc'],
-                           "s", $row['description'], "i", $source['resource']));
+            $names = array_merge(['sku'], $cols, ['source_resource']);
+            $params = [];
+            foreach ($names as $col) {
+                $isint = $col === 'source_resource';
+                array_push($params, $isint ? "i" : "s", $isint ? $source_resource : ($col === 'sku' ? $sku : $row[$col]));
+            }
+            ps_query("INSERT INTO product_catalog (" . implode(", ", $names) . ", updated)
+                      VALUES (" . implode(",", array_fill(0, count($names), "?")) . ",NOW())", $params);
         }
-    }
-
-    ksort($stats['sections']);
-    $node_stats = pr_sync_catalog_nodes($dry_run);
-    foreach ($node_stats as $key => $value) {
-        $stats['nodes_' . $key] = $value;
     }
     return $stats;
 }
