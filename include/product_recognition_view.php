@@ -455,8 +455,17 @@ function pr_expand_boxes(array $boxes, float $pad = 0.08): array
     return $out;
 }
 
+/** Studio trim gives up (plain crop, no alpha) below this share of background found by the edge flood. */
+const PR_TRIM_MIN_BG_SHARE = 0.04;
+/** ...or when the trim would keep less than this share of the box (flood ran into a light body). */
+const PR_TRIM_MIN_KEPT_SHARE = 0.15;
+/** A box side counts as touched by the product when this share of its pixels is not background. */
+const PR_TRIM_EDGE_TOUCH_SHARE = 0.25;
+
 /**
- * Crop of $src inside $bbox, background pixels made transparent.
+ * Crop of $src inside $bbox, background pixels made transparent. When the studio trim
+ * cannot be done honestly (frame-filling shot, light bag the flood would erase) the cutout
+ * is the plain crop: no alpha, so colour profiles and bag features skip it.
  *
  * @param array{0:float,1:float,2:float,3:float} $bbox
  */
@@ -507,6 +516,12 @@ function pr_write_product_mask(string $src, array $bbox, string $dest, float $fu
         }
     }
     $reached = pr_flood_from_edges($is_bg, $cw, $ch);
+    # A cutout that cannot be trimmed honestly is a plain crop, which has no alpha. Colour
+    # profiles and bag features already skip a no-alpha cutout (pr_png_has_alpha,
+    # pr_bag_png_alpha), so a bag with its body erased never feeds them.
+    if (pr_studio_trim_untrimmable($reached, $cw, $ch) !== null) {
+        return pr_write_bbox_crop($src, $bbox, $dest);
+    }
     for ($y = 0; $y < $ch; $y++) {
         for ($x = 0; $x < $cw; $x++) {
             if ($reached[$y * $cw + $x] === "\1") {
@@ -572,8 +587,6 @@ function pr_write_bbox_crop(string $src, array $bbox, string $dest): bool
     return true;
 }
 
-/** @param array{0:float,1:float,2:float} $a
- *  @param array{0:float,1:float,2:float} $b */
 /**
  * Background colors along the frame border: the studio color plus any other neutral
  * color that covers at least 10% of the border (the gray squares of a painted checkerboard).
@@ -610,7 +623,7 @@ function pr_border_palette($im, array $bg): array
     $total = max(1, count($samples));
     foreach ($clusters as $cl) {
         $mean = [$cl[0] / $cl[3], $cl[1] / $cl[3], $cl[2] / $cl[3]];
-        # A painted checkerboard alternates white with a mid gray (156 on 131083): any
+        # A painted checkerboard alternates white with a mid gray (about 156 on white): any
         # neutral color covering a tenth of the border is background too.
         $neutral = max($mean) - min($mean) <= 12;
         if ($cl[3] / $total >= 0.1 && $neutral && ($mean[0] + $mean[1] + $mean[2]) / 3 >= 120) {
@@ -618,6 +631,46 @@ function pr_border_palette($im, array $bg): array
         }
     }
     return $palette;
+}
+
+/**
+ * Why a studio box cannot be trimmed by flooding from its edge, or null when it can.
+ * $reached is the flood result ("\1" = background) over a w x h box.
+ *  - frame_filling: product on at least three sides of the box, or almost no background found.
+ *  - body_erased: the flood took most of the box. A white bag on a white sweep has no outline
+ *    to stop it (white-on-white is open, #32), so the flood runs into the body.
+ *
+ * @return string|null 'frame_filling' | 'body_erased'
+ */
+function pr_studio_trim_untrimmable(string $reached, int $w, int $h): ?string
+{
+    $total = $w * $h;
+    $bg = substr_count($reached, "\1");
+    if ($bg / $total < PR_TRIM_MIN_BG_SHARE) {
+        return 'frame_filling';
+    }
+    if (1 - $bg / $total < PR_TRIM_MIN_KEPT_SHARE) {
+        return 'body_erased';
+    }
+    $touched = 0;
+    $sides = [
+        [0, 1, $w],                 # top row
+        [($h - 1) * $w, 1, $w],     # bottom row
+        [0, $w, $h],                # left column
+        [$w - 1, $w, $h],           # right column
+    ];
+    foreach ($sides as [$start, $stride, $n]) {
+        $product = 0;
+        for ($k = 0; $k < $n; $k++) {
+            if ($reached[$start + $k * $stride] !== "\1") {
+                $product++;
+            }
+        }
+        if ($product / $n >= PR_TRIM_EDGE_TOUCH_SHARE) {
+            $touched++;
+        }
+    }
+    return $touched >= 3 ? 'frame_filling' : null;
 }
 
 /**
@@ -661,6 +714,8 @@ function pr_flood_from_edges(string $mask, int $w, int $h): string
     return $reached;
 }
 
+/** @param array{0:float,1:float,2:float} $a
+ *  @param array{0:float,1:float,2:float} $b */
 function pr_colour_dist(array $a, array $b): float
 {
     return max(abs($a[0] - $b[0]), abs($a[1] - $b[1]), abs($a[2] - $b[2]));
@@ -825,7 +880,9 @@ function pr_segment_products(string $file): ?array
 function pr_region_stamp_suffix(): string
 {
     # cw4: merge only on real overlap (no pad-touch); adjacent bags stay separate.
-    return ':cw4';
+    # cw5: studio trim floods from the box edge (checkerboard is background) and leaves
+    #      frame-filling / light-bag cutouts as plain crops; cw4 studio cutouts are stale.
+    return ':cw5';
 }
 
 function pr_region_stamp(string $checksum): string

@@ -799,8 +799,8 @@ if (function_exists('imagecreatetruecolor')) {
              && ($padded[0][2] - $padded[0][0]) * ($padded[0][3] - $padded[0][1]) > 0.15);
     pr_check('bare checksum is the same file as a stamped region',
              pr_region_is_current_file('abc', 'abc')
-             && pr_region_is_current_file('abc:cw4', 'abc')
-             && !pr_region_is_current_file('def:cw4', 'abc'));
+             && pr_region_is_current_file('abc:cw5', 'abc')
+             && !pr_region_is_current_file('def:cw5', 'abc'));
     pr_check('three overlapping segment fragments become two products after coalesce',
              count(pr_coalesce_boxes([
                  [0.3272, 0.4389, 0.4951, 0.663],
@@ -980,6 +980,7 @@ require __DIR__ . '/product_recognition_selfcheck_identity.php';
 require __DIR__ . '/product_recognition_selfcheck_colorway.php';
 require __DIR__ . '/product_recognition_selfcheck_bag_match.php';
 require __DIR__ . '/product_recognition_selfcheck_regions_read.php';
+require __DIR__ . '/product_recognition_selfcheck_studio_trim.php';
 require __DIR__ . '/product_recognition_selfcheck_backfill.php';
 require __DIR__ . '/product_recognition_selfcheck_sheet_catalog.php';
 require __DIR__ . '/product_recognition_selfcheck_regions_backfill.php';
