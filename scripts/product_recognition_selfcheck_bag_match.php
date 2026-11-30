@@ -846,14 +846,24 @@ pr_check("competitor pool: over the cap it keeps the competitors that share a pr
          count($bag_cut) === 47 && array_reduce($bag_cut, static fn(bool $ok, array $c): bool => $ok && ($c['product'] === 7 || $c['colorway'] === 2), true));
 $bag_hard = pr_bag_trim_competitors($bag_pool(100), $bag_seeds, 10);
 $bag_shooted = array_map(static fn(array $c): array => $c['resource'] % 10 === 1 ? ['shoot' => '10,20'] + $c : $c, $bag_pool(100));
-$bag_kept = pr_bag_trim_competitors($bag_shooted, $bag_seeds, 50);
+$bag_kept = pr_bag_trim_competitors($bag_shooted, $bag_seeds, 60);
 pr_check("competitor pool: a competitor on a shoot is kept even when its product and colorway are unrelated to every seed (it is a pair-margin rival)",
          count(array_filter($bag_kept, static fn(array $c): bool => $c['resource'] % 10 === 1 && $c['product'] !== 7 && $c['colorway'] !== 2)) > 0
          && count(array_filter($bag_cut, static fn(array $c): bool => $c['resource'] % 10 === 1 && $c['product'] !== 7 && $c['colorway'] !== 2)) === 0);
-pr_check("competitor pool: still over the cap after that, the lowest resource ids stay and the size is exactly the cap",
-         count($bag_hard) === 10 && max(array_column($bag_hard, 'resource')) === (int)array_values(array_filter(range(1, 100), static fn(int $i): bool => $i % 3 === 0 || $i % 5 === 0))[9]);
-pr_check("competitor pool: with no seeds given only the hard cap applies",
-         count(pr_bag_trim_competitors($bag_pool(100), [], 40)) === 40);
+$bag_note = null;
+pr_check("competitor pool: still over the cap after the relevance cut, the pass is refused (null) with a message naming the size and the cap, and nothing is dropped",
+         $bag_hard === null && pr_bag_trim_competitors($bag_pool(100), $bag_seeds, 10, $bag_note) === null
+         && str_contains((string)$bag_note, '47') && str_contains((string)$bag_note, '10') && !str_contains((string)$bag_note, "\u{2014}"));
+$bag_note = 'x';
+pr_check("competitor pool: under the cap the pool is returned unchanged and no message is set",
+         pr_bag_trim_competitors($bag_pool(100), $bag_seeds, 100, $bag_note) === $bag_pool(100) && $bag_note === null);
+pr_check("competitor pool: with no seeds given an over-cap pool is refused, not cut",
+         pr_bag_trim_competitors($bag_pool(100), [], 40) === null);
+pr_check("wiring: a refused pool stops --bag-match before anything is written, and the report; the CLI prints it on stderr and exits 1",
+         preg_match('/pr_bag_load_competitors\(.*?\$refused\);\s*if \(\$competitors === null\) \{[^}]*\$stats\[.error.\] = \$refused;\s*return \$stats;/s', $bag_fn('pr_bag_run_match')) === 1
+         && preg_match('/pr_bag_load_competitors\(.*?\$refused\);\s*if \(\$competitors === null\) \{\s*\$out\[.error.\] = \$refused;/s', $bag_fn('pr_bag_report')) === 1
+         && preg_match("/case '--bag-match':.*?\\\$stats\['error'\].*?STDERR.*?exit\(1\);/s", $bag_src('scripts/product_recognition_cli.php')) === 1
+         && strpos($bag_fn('pr_bag_run_match'), 'pr_bag_load_competitors(') < strpos($bag_fn('pr_bag_run_match'), 'pr_bag_enact('));
 pr_check("wiring: the not-ready message names the CLI modes",
          preg_match('/product_recognition_bag_no_tables"\] = "[^"]*--cutout-features or --all/', $bag_src('languages/en.php')) === 1);
 
@@ -928,7 +938,7 @@ foreach (['colorway', 'pair'] as $bag_gate) {
         $bag_missing[] = 'product_recognition_bag_gate_' . $bag_gate;
     }
 }
-foreach (['service_no_answer', 'service_rejected', 'service_failed'] as $bag_reason) {
+foreach (['service_no_answer', 'service_rejected', 'service_failed', 'pool_too_large'] as $bag_reason) {
     if (!isset($bag_lang['product_recognition_bag_' . $bag_reason])) {
         $bag_missing[] = 'product_recognition_bag_' . $bag_reason;
     }

@@ -172,3 +172,4 @@ $lang["product_recognition_bag_no_tables"] = "Bag matching is not ready: its dat
 $lang["product_recognition_bag_service_no_answer"] = "the service did not answer";
 $lang["product_recognition_bag_service_rejected"] = "the service rejected the request (HTTP %d)";
 $lang["product_recognition_bag_service_failed"] = "the service failed (HTTP %d); see its log";
+$lang["product_recognition_bag_pool_too_large"] = 'too many competitor photos can affect the scores (%1$d, the limit is %2$d); the run was stopped and nothing was written';

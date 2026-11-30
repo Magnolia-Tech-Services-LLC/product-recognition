@@ -559,6 +559,10 @@ switch ($mode) {
             fwrite(STDERR, 'product_recognition: ' . pr_bag_disabled_text((string)($stats['disabled_reason'] ?? '')) . "; nothing to do.\n");
             exit(1);
         }
+        if (!empty($stats['error'])) {
+            fwrite(STDERR, 'product_recognition: ' . $stats['error'] . "\n");
+            exit(1);
+        }
         pr_bag_print_match_summary($stats);
         if (!empty($stats['service_down'])) {
             fwrite(STDERR, 'product_recognition: ' . ($stats['service_problem'] ?? 'the service did not answer') . "; stopped.\n");

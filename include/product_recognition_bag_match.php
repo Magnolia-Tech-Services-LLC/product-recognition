@@ -1132,13 +1132,14 @@ function pr_bag_import_tags(array $rows, bool $dry_run = false): array
  * colorway. Photos that hold a seed are excluded (they are seeds, not rivals).
  *
  * The pool is bounded (pr_bag_trim_competitors): the whole list goes to the service in one JSON body and
- * is held there per run, so it cannot grow with the library.
+ * is held there per run. Over the cap the pass is refused, never trimmed by dropping rivals.
  *
  * @param array<int,true> $seed_resources
- * @param list<array<string,mixed>> $seeds usable seeds (product, colorway); when given, an oversize pool is cut to competitors that share a product or colorway with one
- * @return list<array<string,mixed>>
+ * @param list<array<string,mixed>> $seeds usable seeds (product, colorway); when given, an oversize pool is cut to the competitors that can still move a score
+ * @param string|null $refused set to the reason when the pool is still over the cap, and null is returned
+ * @return list<array<string,mixed>>|null null: too many to score against, the caller stops
  */
-function pr_bag_load_competitors(array $seed_resources, array $cfg, array $seeds = []): array
+function pr_bag_load_competitors(array $seed_resources, array $cfg, array $seeds = [], ?string &$refused = null): ?array
 {
     $cw_field = (int)$GLOBALS['product_recognition_colorway_field'];
     $out = [];
@@ -1174,9 +1175,9 @@ function pr_bag_load_competitors(array $seed_resources, array $cfg, array $seeds
                       'shoot' => $shoots[$resource] ?? '', 'ref' => 0];
         }
     }
-    $trimmed = pr_bag_trim_competitors($out, $seeds, PR_BAG_COMPETITOR_CAP, $note);
-    if ($note !== null) {
-        pr_bag_log($note);
+    $trimmed = pr_bag_trim_competitors($out, $seeds, PR_BAG_COMPETITOR_CAP, $refused);
+    if ($refused !== null) {
+        pr_bag_log('competitor pool refused: ' . $refused);
     }
     return $trimmed;
 }
@@ -1297,7 +1298,12 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
         $seed_cutouts[$seed['resource'] . ':' . $seed['region_index']] = true;
         $seed_resources[$seed['resource']] = true;
     }
-    $competitors = pr_bag_load_competitors($seed_resources, $cfg, $seeds);
+    $competitors = pr_bag_load_competitors($seed_resources, $cfg, $seeds, $refused);
+    if ($competitors === null) {
+        # Nothing has been written to the match table yet; the run stops here.
+        $stats['error'] = $refused;
+        return $stats;
+    }
     $stats['competitors'] = count($competitors);
     $candidates = pr_bag_build_candidates($seeds, $competitors);
     # A seed still waiting for its features will be usable soon: what was found from it stays open.
@@ -1935,7 +1941,12 @@ function pr_bag_report(callable $on_row): array
     foreach ($seeds as $seed) {
         $seed_resources[$seed['resource']] = true;
     }
-    $candidates = pr_bag_build_candidates($seeds, pr_bag_load_competitors($seed_resources, $cfg, $seeds));
+    $competitors = pr_bag_load_competitors($seed_resources, $cfg, $seeds, $refused);
+    if ($competitors === null) {
+        $out['error'] = $refused;
+        return $out;
+    }
+    $candidates = pr_bag_build_candidates($seeds, $competitors);
     $modes = ['loo' => false, 'hidden' => true];
     $missing = 0;      # queries or candidates the service had no features for: the numbers below leave them out
     foreach ($modes as $mode => $hide) {

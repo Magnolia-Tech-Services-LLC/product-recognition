@@ -1037,21 +1037,35 @@ function pr_bag_service_problem(int $status): string
  *    shoot as a rival for the pair margin whatever its product or colorway, and queries (every current
  *    cutout) can be on any shoot, so only competitors with no shoot are cut by this rule;
  *  - it shares a colorway with a seed (a rival colorway for that seed's product).
- * What is left is cut to the lowest resource ids if it is still over the cap. Both steps log one line.
+ * If the pool is still over the cap after that, nothing is dropped: dropping a rival raises a margin and can
+ * pass a false match, so the pass is refused (pr_bag_trim_competitors returns null) and writes nothing.
  */
 const PR_BAG_COMPETITOR_CAP = 30000;
 
 /**
+ * The refusal text: how many competitors can still move a score, and the cap.
+ */
+function pr_bag_pool_problem(int $size, int $cap): string
+{
+    global $lang;
+    return sprintf((string)($lang['product_recognition_bag_pool_too_large']
+        ?? 'too many competitor photos can affect the scores (%1$d, the limit is %2$d); the run was stopped and nothing was written'), $size, $cap);
+}
+
+/**
+ * Bound the competitor pool. At or under the cap it is returned unchanged. Over it, competitors that cannot
+ * move any score are cut (see the budget above); if more than the cap remain, null is returned and $note says
+ * why, so the caller stops the pass instead of scoring against a partial pool.
+ *
  * @param list<array<string,mixed>> $competitors
  * @param list<array<string,mixed>> $seeds usable seeds; [] skips the relevance cut
- * @param string|null $note set to the log line when the pool was cut, null otherwise
- * @return list<array<string,mixed>>
+ * @param string|null $note set to the refusal text when null is returned, null otherwise
+ * @return list<array<string,mixed>>|null
  */
-function pr_bag_trim_competitors(array $competitors, array $seeds = [], int $cap = PR_BAG_COMPETITOR_CAP, ?string &$note = null): array
+function pr_bag_trim_competitors(array $competitors, array $seeds = [], int $cap = PR_BAG_COMPETITOR_CAP, ?string &$note = null): ?array
 {
-    $before = count($competitors);
     $note = null;
-    if ($before <= $cap) {
+    if (count($competitors) <= $cap) {
         return $competitors;
     }
     if ($seeds !== []) {
@@ -1063,12 +1077,9 @@ function pr_bag_trim_competitors(array $competitors, array $seeds = [], int $cap
         }
         $competitors = array_values(array_filter($competitors, static fn(array $c): bool => (int)$c['product'] === 0 || (string)($c['shoot'] ?? '') !== '' || isset($products[(int)$c['product']]) || isset($colorways[(int)$c['colorway']])));
     }
-    $related = count($competitors);
-    if ($related > $cap) {
-        usort($competitors, static fn(array $a, array $b): int => (int)$a['resource'] <=> (int)$b['resource']);
-        $competitors = array_slice($competitors, 0, $cap);
+    if (count($competitors) > $cap) {
+        $note = pr_bag_pool_problem(count($competitors), $cap);
+        return null;
     }
-    $note = sprintf('competitor pool capped: %d single-cutout photos, %d can still move a score, %d sent (cap %d)',
-                    $before, $related, count($competitors), $cap);
     return $competitors;
 }
