@@ -20,9 +20,6 @@
  *   php product_recognition_cli.php --migrate-family [--dry-run]
  *   php product_recognition_cli.php --accept-certain [--dry-run]
  *   php product_recognition_cli.php --sheet [--values-file=FILE] [--dry-run]
- *
- * --values-file=FILE: a Google `values:batchGet` response body (valueRanges[0] = 'MPL - Sellable'!A2:F,
- * valueRanges[1] = 'MPL - SMU'!A2:F), for a DAM with no Google credential. No network call is made.
  *   php product_recognition_cli.php --studio-seed [--dry-run]
  *   php product_recognition_cli.php --cutout-features [--limit=N] [--dry-run]
  *   php product_recognition_cli.php --import-bag-tags=FILE [--dry-run]   # JSON rows, see below
@@ -34,6 +31,9 @@
  * colorway, user}; bbox is [x1, y1, x2, y2], the box's corners as fractions of the image (not x, y, w, h).
  * A row is taken only if its file checksum and cutout box (overlap >= 0.9)
  * still match, both labels exist, and it has a product.
+ *
+ * --values-file=FILE: a Google `values:batchGet` response body (valueRanges[0] = 'MPL - Sellable'!A2:F,
+ * valueRanges[1] = 'MPL - SMU'!A2:F), for a DAM with no Google credential. No network call is made.
  */
 include_once "/var/www/html/include/boot.php";
 include_once "/var/www/html/plugins/product_recognition/include/product_recognition_functions.php";

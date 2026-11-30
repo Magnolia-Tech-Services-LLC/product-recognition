@@ -2790,7 +2790,7 @@ function pr_sync_catalog_from_sheet(string $values_file, bool $dry_run = false):
                 array_push($params, "s", $value);
             }
             array_push($params, "s", $sku);
-            ps_query("UPDATE product_catalog SET " . implode(", ", $assign) . " WHERE sku = ?", $params);
+            ps_query("UPDATE product_catalog SET " . implode(", ", $assign) . ", updated = NOW() WHERE sku = ?", $params);
         }
         pr_catalog_apply_rows($plan['add'], 0, false,
             ['section', 'product', 'model_text', 'colorway_text', 'category', 'family', 'status']);
