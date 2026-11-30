@@ -121,7 +121,7 @@ function pr_bag_print_match_summary(array $stats, string $indent = ''): void
     }
     pr_bag_print_half_applied((array)($stats['half_applied'] ?? []), $indent);
     if (!empty($stats['service_down'])) {
-        printf("%s  the service did not answer; the pass stopped early\n", $indent);
+        printf("%s  %s; the pass stopped early\n", $indent, $stats['service_problem'] ?? 'the service did not answer');
     }
 }
 
@@ -561,7 +561,7 @@ switch ($mode) {
         }
         pr_bag_print_match_summary($stats);
         if (!empty($stats['service_down'])) {
-            fwrite(STDERR, "product_recognition: the service did not answer; stopped.\n");
+            fwrite(STDERR, 'product_recognition: ' . ($stats['service_problem'] ?? 'the service did not answer') . "; stopped.\n");
             exit(1);
         }
         if ($dry_run) {

@@ -23,6 +23,7 @@ no host port and is reachable only from the stack's own Docker network.
 
 import argparse
 import base64
+import collections
 import getpass
 import io
 import os
@@ -512,19 +513,39 @@ def _load_cutout_features(db_name, wanted):
     return out
 
 
-_cand_cache = {"key": "", "rows": None, "at": 0.0}
+# One bag-match run sends the same candidate list with every 300-query page. Per candidates_key we keep the
+# id list (small) and, once built, the loaded candidate features and their stacked matrices, so a page
+# re-reads only its own queries from MySQL. Bounded: the last _CAND_KEEP keys, each for _CAND_TTL seconds.
+# A candidate is (DIM + HIST_BINS) * 4 bytes, about 7.7 KB (the PHP side caps the list at 30,000), so 2 keys
+# hold up to about 460 MB.
+_cand_cache = collections.OrderedDict()   # key -> {"rows", "at", "db", "built": (cands, stack) | None}
+_cand_cache_lock = threading.Lock()
 _CAND_TTL = 900
+_CAND_KEEP = 2
 
 
 def _remember_candidates(key, rows):
-    """Keep the last run's candidate list (ids only, small) for _CAND_TTL seconds."""
-    _cand_cache.update(key=key, rows=rows, at=time.time())
+    with _cand_cache_lock:
+        _cand_cache.pop(key, None)
+        _cand_cache[key] = {"rows": rows, "at": time.time(), "db": "", "built": None}
+        while len(_cand_cache) > _CAND_KEEP:
+            _cand_cache.popitem(last=False)
+
+
+def _cached_entry(key):
+    with _cand_cache_lock:
+        entry = _cand_cache.get(key)
+        if entry is None:
+            return None
+        if time.time() - entry["at"] >= _CAND_TTL:
+            del _cand_cache[key]
+            return None
+        return entry
 
 
 def _cached_candidates(key):
-    if _cand_cache["key"] == key and time.time() - _cand_cache["at"] < _CAND_TTL:
-        return _cand_cache["rows"]
-    return None
+    entry = _cached_entry(key)
+    return None if entry is None else entry["rows"]
 
 
 @app.post("/match_bags", dependencies=[Depends(require_api_key)])
@@ -567,14 +588,26 @@ def match_bags(payload: dict = Body(...)):
             wanted[(int(row["resource"]), int(row["region_index"]))] = str(row.get("checksum") or "")
     except (KeyError, TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Malformed queries or candidates")
-    # Under the lock: this must not overlap /segment or /vector (the 6 GB cap), and the lists below are big.
+    entry = _cached_entry(cand_key) if cand_key else None
+    built = entry["built"] if entry is not None and entry["db"] == db_name else None
+    # The MySQL reads run outside _torch_lock (no torch, so they cannot overlap the GPU work that the lock
+    # protects) and a slow read no longer stalls /segment and /identify. Only the matrix work holds it.
+    if built is None:
+        features = _load_cutout_features(db_name, wanted)
+        cands = _build_candidates(candidates, features)
+        built = (cands, bag_features.stack_candidates(cands) if cands else None)
+        if entry is not None:
+            with _cand_cache_lock:
+                entry["built"], entry["db"] = built, db_name
+    else:
+        qwanted = {(int(r["resource"]), int(r["region_index"])): str(r.get("checksum") or "") for r in queries}
+        features = _load_cutout_features(db_name, qwanted)
+    # Under the lock: this must not overlap /segment or /vector (the 6 GB cap).
     with _torch_lock:
-        return _match_bags_locked(db_name, queries, candidates, wanted, mix, near_copy)
+        return _match_bags_locked(queries, candidates, features, built, mix, near_copy)
 
 
-def _match_bags_locked(db_name, queries, candidates, wanted, mix, near_copy):
-    features = _load_cutout_features(db_name, wanted)
-
+def _build_candidates(candidates, features):
     cands = []
     for row in candidates:
         found = features.get((int(row["resource"]), int(row["region_index"])))
@@ -584,6 +617,11 @@ def _match_bags_locked(db_name, queries, candidates, wanted, mix, near_copy):
                       "checksum": found[2], "kind": row["kind"], "product": int(row["product"]),
                       "colorway": int(row["colorway"]), "shoot": str(row.get("shoot") or ""),
                       "ref": int(row.get("ref") or 0)})
+    return cands
+
+
+def _match_bags_locked(queries, candidates, features, built, mix, near_copy):
+    cands, stack = built
     present, qs = [], []
     for at, row in enumerate(queries):
         found = features.get((int(row["resource"]), int(row["region_index"])))
@@ -594,7 +632,7 @@ def _match_bags_locked(db_name, queries, candidates, wanted, mix, near_copy):
                    "checksum": found[2], "shoot": str(row.get("shoot") or ""),
                    "products": [int(p) for p in row.get("products") or []],
                    "hide_colorway": int(row.get("hide_colorway") or 0)})
-    scored = bag_features.match_queries(qs, cands, mix, near_copy)
+    scored = bag_features.match_queries(qs, cands, mix, near_copy, stack=stack)
     results = [None] * len(queries)
     for at, res in zip(present, scored):
         results[at] = res

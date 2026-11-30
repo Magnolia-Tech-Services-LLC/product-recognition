@@ -1009,3 +1009,61 @@ function pr_bag_report_verdict(array $tally, int $min_hidden = 50): array
     }
     return ['ok' => $reasons === [], 'reasons' => $reasons];
 }
+
+/**
+ * What to tell a person (or the log) when the service did not give a usable answer. status is
+ * pr_bag_post_json's: 0 no answer, 4xx the service rejected the request, anything else it failed.
+ */
+function pr_bag_service_problem(int $status): string
+{
+    global $lang;
+    if ($status === 0) {
+        return (string)($lang['product_recognition_bag_service_no_answer'] ?? 'the service did not answer');
+    }
+    $key = $status >= 400 && $status < 500 ? 'product_recognition_bag_service_rejected' : 'product_recognition_bag_service_failed';
+    $fallback = $key === 'product_recognition_bag_service_rejected'
+        ? 'the service rejected the request (HTTP %d)' : 'the service failed (HTTP %d); see its log';
+    return sprintf((string)($lang[$key] ?? $fallback), $status);
+}
+
+/**
+ * Memory budget for the competitor pool. Each candidate is about 230 bytes of JSON on the wire and about
+ * 7.7 KB in the service (a 768-float vector and a 1152-float histogram, float32), and the service keeps the
+ * last two candidate lists, so 30,000 competitors is about 7 MB per request and about 460 MB held there.
+ * Below the cap nothing changes. Above it the pool is cut to competitors that share a product or colorway
+ * with a seed (the only ones that set a seed's margin by product, or that rival its colorway), and if that
+ * is still over the cap the lowest resource ids are kept, with a log line.
+ */
+const PR_BAG_COMPETITOR_CAP = 30000;
+
+/**
+ * @param list<array<string,mixed>> $competitors
+ * @param list<array<string,mixed>> $seeds usable seeds; [] skips the relevance cut
+ * @param string|null $note set to the log line when the pool was cut, null otherwise
+ * @return list<array<string,mixed>>
+ */
+function pr_bag_trim_competitors(array $competitors, array $seeds = [], int $cap = PR_BAG_COMPETITOR_CAP, ?string &$note = null): array
+{
+    $before = count($competitors);
+    $note = null;
+    if ($before <= $cap) {
+        return $competitors;
+    }
+    if ($seeds !== []) {
+        $products = [];
+        $colorways = [];
+        foreach ($seeds as $seed) {
+            $products[(int)$seed['product']] = true;
+            $colorways[(int)$seed['colorway']] = true;
+        }
+        $competitors = array_values(array_filter($competitors, static fn(array $c): bool => isset($products[(int)$c['product']]) || isset($colorways[(int)$c['colorway']])));
+    }
+    $related = count($competitors);
+    if ($related > $cap) {
+        usort($competitors, static fn(array $a, array $b): int => (int)$a['resource'] <=> (int)$b['resource']);
+        $competitors = array_slice($competitors, 0, $cap);
+    }
+    $note = sprintf('competitor pool capped: %d single-cutout photos, %d share a product or colorway with a seed, %d sent (cap %d)',
+                    $before, $related, count($competitors), $cap);
+    return $competitors;
+}

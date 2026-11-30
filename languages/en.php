@@ -169,3 +169,6 @@ $lang["product_recognition_bag_found"] = "Looks like a seed bag: %s / %s (%s)";
 $lang["product_recognition_bag_blocked_product_gone"] = "Accept is off: the Product for this match was deleted or is no longer a choice in the field.";
 $lang["product_recognition_bag_blocked_colorway_gone"] = "Accept is off: the Colorway for this match was deleted or is no longer a choice in the field.";
 $lang["product_recognition_bag_no_tables"] = "Bag matching is not ready: its database tables have not been created yet. An administrator can create them by running product_recognition_cli.php --cutout-features or --all (see install.txt).";
+$lang["product_recognition_bag_service_no_answer"] = "the service did not answer";
+$lang["product_recognition_bag_service_rejected"] = "the service rejected the request (HTTP %d)";
+$lang["product_recognition_bag_service_failed"] = "the service failed (HTTP %d); see its log";

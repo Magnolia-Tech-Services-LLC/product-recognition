@@ -193,6 +193,9 @@ for i in range(Q):
 check('match_queries equals the reference reduction (colorway pool, pair pool, seed vs competitor)', bool(all_ok))
 check('a query with no product has an empty colorway pool', out[3]['colorway'] == {})
 check('a query with no shoot has an empty pair pool', out[4]['pair'] == {})
+check('a reused candidate stack gives the same result as stacking per call',
+      bf.match_queries(queries, cands, stack=bf.stack_candidates(cands)) == out
+      and bf.match_queries(queries, cands, near_copy=.95, stack=bf.stack_candidates(cands)) == bf.match_queries(queries, cands, near_copy=.95))
 own = bf.match_queries([queries[2]], [cands[5]])
 check("own photo skipped: a lone candidate on the query's photo leaves both pools empty",
       own == [{'colorway': {}, 'pair': {}}])
