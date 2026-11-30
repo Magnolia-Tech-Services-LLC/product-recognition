@@ -406,8 +406,37 @@ function pr_fetch_master_sheet(): array
     }
     $body = json_decode($http['body'], true);
     $value_ranges = is_array($body) ? ($body['valueRanges'] ?? null) : null;
-    if (!is_array($value_ranges) || count($value_ranges) < 2) {
-        return ['error' => 'sheet fetch failed', 'rows' => [], 'sellable' => 0, 'smu' => 0, 'hash' => ''];
+    return pr_sheet_rows_from_value_ranges(is_array($value_ranges) ? $value_ranges : []);
+}
+
+/**
+ * Read a saved Google `values:batchGet` response body (the same JSON the HTTP path
+ * receives) so the sheet can be imported where no Google credential exists.
+ *
+ * @return array{error:?string,rows:array,sellable:int,smu:int,hash:string}
+ */
+function pr_sheet_rows_from_file(string $path): array
+{
+    $raw = is_file($path) ? file_get_contents($path) : false;
+    $body = is_string($raw) ? json_decode($raw, true) : null;
+    $value_ranges = is_array($body) ? ($body['valueRanges'] ?? null) : null;
+    if (!is_array($value_ranges)) {
+        return ['error' => 'values file is not a batchGet response', 'rows' => [], 'sellable' => 0, 'smu' => 0, 'hash' => ''];
+    }
+    return pr_sheet_rows_from_value_ranges($value_ranges);
+}
+
+/**
+ * Build sheet rows from `valueRanges`: [0] = 'MPL - Sellable'!A2:F, [1] = 'MPL - SMU'!A2:F.
+ * Shared by the HTTP fetch and the file source, so both dedupe and hash the same way.
+ *
+ * @return array{error:?string,rows:array,sellable:int,smu:int,hash:string}
+ */
+function pr_sheet_rows_from_value_ranges(array $value_ranges): array
+{
+    $fail = ['error' => 'sheet fetch failed', 'rows' => [], 'sellable' => 0, 'smu' => 0, 'hash' => ''];
+    if (count($value_ranges) < 2) {
+        return $fail;
     }
     $rows = [];
     $seen = [];
@@ -416,7 +445,7 @@ function pr_fetch_master_sheet(): array
     foreach ([0 => 'sellable', 1 => 'smu'] as $i => $source) {
         $values = $value_ranges[$i]['values'] ?? [];
         if (!is_array($values)) {
-            return ['error' => 'sheet fetch failed', 'rows' => [], 'sellable' => 0, 'smu' => 0, 'hash' => ''];
+            return $fail;
         }
         foreach ($values as $value) {
             if (!is_array($value)) {
@@ -451,6 +480,112 @@ function pr_fetch_master_sheet(): array
         }
     }
     return ['error' => null, 'rows' => $rows, 'sellable' => $sellable, 'smu' => $smu, 'hash' => pr_sheet_hash($rows)];
+}
+
+/**
+ * Fold a sheet string or node name for unique binding. Case, punctuation, and extra
+ * spaces drop out so `LOMA` matches `Loma` without matching `Loma XL`.
+ */
+function pr_fold_label(string $name): string
+{
+    $name = html_entity_decode($name, ENT_QUOTES, 'UTF-8');
+    $name = strtolower(trim($name));
+    $name = preg_replace("/['’`]/u", '', $name) ?? $name;
+    $name = preg_replace('/[^a-z0-9]+/', ' ', $name) ?? $name;
+    return trim($name);
+}
+
+/**
+ * Plan what the Master Product List does to `product_catalog`. Pure: the caller supplies what
+ * the catalog and the Model field already hold, and writes the result.
+ *
+ * Existing SKUs (matched case-insensitively) are never rewritten: section, product, model_text,
+ * colorway_text, UPC and description stay as they are. Only category, family and status are
+ * filled, and only where the stored value is empty.
+ *
+ * A new SKU is added only when it is a Golf Bags row whose Product Name has a spaced " - "
+ * separator and whose model (text before the first separator) already exists, matched by
+ * pr_fold_label, as a catalog model_text or a Model leaf. It is stored under that existing
+ * spelling, so this path never invents a Model. colorway_text is the text after the separator,
+ * never the Color column. Everything else is left out and counted by reason.
+ *
+ * @param list<array<string,string>> $sheet_rows rows from pr_sheet_rows_from_value_ranges()
+ * @param array<string,array<string,string>> $existing lower-cased SKU => stored category/family/status
+ * @param array<string,string> $known_models folded model => spelling to store
+ * @return array{add:array<string,array<string,string>>,fill:array<string,array<string,string>>,unchanged:int,skipped:array<string,int>}
+ */
+function pr_catalog_plan_from_sheet(array $sheet_rows, array $existing, array $known_models): array
+{
+    $add = [];
+    $fill = [];
+    $unchanged = 0;
+    $skipped = [];
+    $seen = [];
+    $skip = static function (string $why) use (&$skipped): void {
+        $skipped[$why] = ($skipped[$why] ?? 0) + 1;
+    };
+    foreach ($sheet_rows as $r) {
+        if (($r['source'] ?? '') !== 'sellable') {
+            $skip('not sellable');
+            continue;
+        }
+        $sku = $r['sku'];
+        $key = strtolower(rtrim($sku));
+        if ($key === '' || strlen($sku) > 32) {
+            $skip('no usable SKU');
+            continue;
+        }
+        if (isset($seen[$key])) {
+            $skip('duplicate SKU');
+            continue;
+        }
+        $seen[$key] = true;
+        $status = strtolower($r['status']);
+        $status = $status === '' ? '' : substr($status, 0, 32);
+        if (isset($existing[$key])) {
+            $have = $existing[$key];
+            $set = [];
+            foreach (['category' => $r['category'], 'family' => $r['family'], 'status' => $status] as $col => $value) {
+                if ((string)($have[$col] ?? '') === '' && $value !== '') {
+                    $set[$col] = $value;
+                }
+            }
+            if ($set === []) {
+                $unchanged++;
+            } else {
+                $fill[$sku] = $set;
+            }
+            continue;
+        }
+        if ($r['category'] !== 'Golf Bags') {
+            $skip('not a bag');
+            continue;
+        }
+        $parts = preg_split('/\s+-\s+/', $r['product_name'], 2) ?: [];
+        $model = trim((string)preg_replace('/^\([^)]*\)\s*/', '', $parts[0] ?? ''));
+        $colorway = trim($parts[1] ?? '');
+        if (count($parts) < 2 || $model === '' || $colorway === '') {
+            $skip('no separator');
+            continue;
+        }
+        $stored = $known_models[pr_fold_label($model)] ?? null;
+        if ($stored === null) {
+            $skip('unknown model');
+            continue;
+        }
+        $add[$sku] = [
+            'sku' => $sku,
+            'section' => 'Golf Bags',
+            'product' => $r['product_name'],
+            'model_text' => $stored,
+            'colorway_text' => $colorway,
+            'category' => $r['category'],
+            'family' => $r['family'],
+            'status' => $status === '' ? 'active' : $status,
+        ];
+    }
+    ksort($skipped);
+    return ['add' => $add, 'fill' => $fill, 'unchanged' => $unchanged, 'skipped' => $skipped];
 }
 
 /** Primary key of one product_sheet_row. Two sheet rows with the same key are one row. */
@@ -535,7 +670,7 @@ function pr_sheet_http(string $url, string $method, ?string $body, array $header
 /**
  * @return array{added:int,updated:int,removed:int,unchanged:int,imported:int,skipped:int,sellable:int,smu:int,error:?string}
  */
-function pr_import_master_sheet(bool $dry_run): array
+function pr_import_master_sheet(bool $dry_run, ?string $values_file = null): array
 {
     $stats = [
         'added' => 0, 'updated' => 0, 'removed' => 0, 'unchanged' => 0,
@@ -550,7 +685,7 @@ function pr_import_master_sheet(bool $dry_run): array
         $stats['error'] = 'sheet table missing';
         return $stats;
     }
-    $fetch = pr_fetch_master_sheet();
+    $fetch = $values_file !== null ? pr_sheet_rows_from_file($values_file) : pr_fetch_master_sheet();
     $stats['sellable'] = $fetch['sellable'];
     $stats['smu'] = $fetch['smu'];
     if ($fetch['error'] !== null) {

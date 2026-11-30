@@ -2721,22 +2721,156 @@ function pr_sync_catalog(bool $dry_run = false, ?int $resource = null): array
                 'sections' => [], 'error' => 'no readable SKU sheet found'];
     }
 
-    $existing = [];
-    foreach (ps_query("SELECT sku, section, product, model_text, colorway_text, upc, description
-                         FROM product_catalog") as $row) {
-        $existing[$row['sku']] = $row;
+    $stats = pr_catalog_apply_rows($source['rows'], $source['resource'], $dry_run,
+        ['section', 'product', 'model_text', 'colorway_text', 'upc', 'description']);
+    return pr_catalog_finish($stats, $dry_run);
+}
+
+/**
+ * Bring `product_catalog` into step with the Master Product List (sellable rows), read from a
+ * saved `values:batchGet` file. Adds and fills; never deletes and never rewrites an existing
+ * row's text. The rules are in pr_catalog_plan_from_sheet(). New rows get source_resource 0,
+ * which pages/catalog.php reads as "no resource".
+ *
+ * `planned` lists the Colorway and Collaboration leaves the node sync would create for the
+ * added rows, so a --dry-run can be read before a live run. Model leaves are not created for
+ * sheet rows: `planned['model']` lists any added model that is known only from the catalog.
+ *
+ * @return array stats, as pr_sync_catalog() plus skipped (reason => count), filled, added_skus, planned
+ */
+function pr_sync_catalog_from_sheet(string $values_file, bool $dry_run = false): array
+{
+    $fetch = pr_sheet_rows_from_file($values_file);
+    $out = ['source' => 0, 'parsed' => 0, 'added' => 0, 'updated' => 0, 'unchanged' => 0,
+            'filled' => 0, 'sections' => [], 'skipped' => [], 'added_skus' => [],
+            'planned' => ['colorway' => [], 'collab' => [], 'model' => []], 'error' => $fetch['error']];
+    if ($fetch['error'] === null) {
+        $out['error'] = pr_sheet_pull_refused(0, $fetch['sellable'], true);
+    }
+    if ($out['error'] !== null) {
+        return $out;
     }
 
-    $stats = ['source' => $source['resource'], 'parsed' => count($source['rows']),
+    $existing = [];
+    $known = [];
+    foreach (ps_query("SELECT sku, category, family, status, model_text FROM product_catalog") as $row) {
+        $existing[strtolower(rtrim((string)$row['sku']))] = $row;
+        $fold = pr_fold_label((string)$row['model_text']);
+        if ($fold !== '' && !isset($known[$fold])) {
+            $known[$fold] = (string)$row['model_text'];
+        }
+    }
+    $model_field = pr_product_field();
+    $leaves = $model_field > 0 ? pr_field_leaves($model_field) : [];
+    foreach ($leaves as $name) {
+        $fold = pr_fold_label((string)$name);
+        if ($fold !== '' && !isset($known[$fold])) {
+            $known[$fold] = (string)$name;
+        }
+    }
+
+    $plan = pr_catalog_plan_from_sheet($fetch['rows'], $existing, $known);
+    $out['skipped'] = $plan['skipped'];
+    $out['unchanged'] = $plan['unchanged'];
+    $out['filled'] = count($plan['fill']);
+    $out['added'] = count($plan['add']);
+    $out['parsed'] = $out['added'] + $out['filled'] + $out['unchanged'];
+    $out['added_skus'] = array_keys($plan['add']);
+    foreach ($plan['add'] as $row) {
+        $out['sections'][$row['section']] = ($out['sections'][$row['section']] ?? 0) + 1;
+    }
+    $out['planned'] = pr_catalog_planned_leaves($plan['add'], $leaves);
+
+    if (!$dry_run) {
+        foreach ($plan['fill'] as $sku => $set) {
+            $assign = [];
+            $params = [];
+            foreach ($set as $col => $value) {   # $col is category, family or status only
+                $assign[] = "$col = ?";
+                array_push($params, "s", $value);
+            }
+            array_push($params, "s", $sku);
+            ps_query("UPDATE product_catalog SET " . implode(", ", $assign) . ", updated = NOW() WHERE sku = ?", $params);
+        }
+        pr_catalog_apply_rows($plan['add'], 0, false,
+            ['section', 'product', 'model_text', 'colorway_text', 'category', 'family', 'status']);
+    }
+    $out = pr_catalog_finish($out, $dry_run);
+    return $out;
+}
+
+/**
+ * Leaves pr_sync_catalog_nodes() would create because of these added rows.
+ *
+ * @param array<string,array<string,string>> $added
+ * @param array<int,string> $model_leaves
+ * @return array{colorway:list<string>,collab:list<string>,model:list<string>}
+ */
+function pr_catalog_planned_leaves(array $added, array $model_leaves): array
+{
+    global $product_recognition_colorway_field;
+
+    $cw_field = (int)($product_recognition_colorway_field ?? 0);
+    $collab_field = pr_collaboration_field();
+    $colorways = $cw_field > 0 ? pr_field_leaves($cw_field) : [];
+    $collabs = $collab_field > 0 ? pr_field_leaves($collab_field) : [];
+    $planned = ['colorway' => [], 'collab' => [], 'model' => []];
+    foreach ($added as $row) {
+        $class = pr_classify_sheet_color((string)$row['colorway_text'], (string)$row['product']);
+        if ($cw_field > 0 && $class['colorway'] !== ''
+            && pr_unique_folded_node($class['colorway'], $colorways) === null) {
+            $planned['colorway'][pr_fold_label($class['colorway'])] = pr_sheet_display_name($class['colorway']);
+        }
+        if ($collab_field > 0 && $class['collab'] !== ''
+            && pr_unique_folded_node($class['collab'], $collabs) === null) {
+            $planned['collab'][pr_fold_label($class['collab'])] = pr_sheet_display_name($class['collab']);
+        }
+        if (pr_unique_folded_node((string)$row['model_text'], $model_leaves) === null) {
+            $planned['model'][pr_fold_label((string)$row['model_text'])] = (string)$row['model_text'];
+        }
+    }
+    foreach ($planned as $kind => $names) {
+        $names = array_values($names);
+        sort($names);
+        $planned[$kind] = $names;
+    }
+    return $planned;
+}
+
+/** Section tallies and the node sync, shared by both catalog sources. */
+function pr_catalog_finish(array $stats, bool $dry_run): array
+{
+    ksort($stats['sections']);
+    $node_stats = pr_sync_catalog_nodes($dry_run);
+    foreach ($node_stats as $key => $value) {
+        $stats['nodes_' . $key] = $value;
+    }
+    return $stats;
+}
+
+/**
+ * Add new SKUs and update changed ones; never delete. Only `$cols` are compared and written
+ * on an update, so a source that does not carry a column (UPC from the sheet) leaves it alone.
+ *
+ * @param array<string,array<string,mixed>> $rows keyed by SKU
+ * @param list<string> $cols constant column names, not user input
+ */
+function pr_catalog_apply_rows(array $rows, int $source_resource, bool $dry_run, array $cols): array
+{
+    $existing = [];
+    foreach (ps_query("SELECT * FROM product_catalog") as $row) {
+        $existing[strtolower(rtrim((string)$row['sku']))] = $row;   # the key collation is case-insensitive
+    }
+    $stats = ['source' => $source_resource, 'parsed' => count($rows),
               'added' => 0, 'updated' => 0, 'unchanged' => 0, 'sections' => [], 'error' => null];
 
-    foreach ($source['rows'] as $sku => $row) {
+    foreach ($rows as $sku => $row) {
         $stats['sections'][$row['section']] = ($stats['sections'][$row['section']] ?? 0) + 1;
-        $current = $existing[$sku] ?? null;
+        $current = $existing[strtolower(rtrim((string)$sku))] ?? null;
 
         if ($current !== null) {
             $same = true;
-            foreach (['section', 'product', 'model_text', 'colorway_text', 'upc', 'description'] as $col) {
+            foreach ($cols as $col) {
                 if ((string)$current[$col] !== (string)$row[$col]) {
                     $same = false;
                     break;
@@ -2748,33 +2882,30 @@ function pr_sync_catalog(bool $dry_run = false, ?int $resource = null): array
             }
             $stats['updated']++;
             if (!$dry_run) {
-                ps_query("UPDATE product_catalog
-                             SET section = ?, product = ?, model_text = ?, colorway_text = ?,
-                                 upc = ?, description = ?, source_resource = ?, updated = NOW()
-                           WHERE sku = ?",
-                         array("s", $row['section'], "s", $row['product'], "s", $row['model_text'],
-                               "s", $row['colorway_text'], "s", $row['upc'], "s", $row['description'],
-                               "i", $source['resource'], "s", $sku));
+                $set = [];
+                $params = [];
+                foreach ($cols as $col) {
+                    $set[] = "$col = ?";
+                    array_push($params, "s", $row[$col]);
+                }
+                array_push($params, "i", $source_resource, "s", $sku);
+                ps_query("UPDATE product_catalog SET " . implode(", ", $set)
+                         . ", source_resource = ?, updated = NOW() WHERE sku = ?", $params);
             }
             continue;
         }
 
         $stats['added']++;
         if (!$dry_run) {
-            ps_query("INSERT INTO product_catalog
-                          (sku, section, product, model_text, colorway_text, upc, description,
-                           source_resource, updated)
-                      VALUES (?,?,?,?,?,?,?,?,NOW())",
-                     array("s", $sku, "s", $row['section'], "s", $row['product'],
-                           "s", $row['model_text'], "s", $row['colorway_text'], "s", $row['upc'],
-                           "s", $row['description'], "i", $source['resource']));
+            $names = array_merge(['sku'], $cols, ['source_resource']);
+            $params = [];
+            foreach ($names as $col) {
+                $isint = $col === 'source_resource';
+                array_push($params, $isint ? "i" : "s", $isint ? $source_resource : ($col === 'sku' ? $sku : $row[$col]));
+            }
+            ps_query("INSERT INTO product_catalog (" . implode(", ", $names) . ", updated)
+                      VALUES (" . implode(",", array_fill(0, count($names), "?")) . ",NOW())", $params);
         }
-    }
-
-    ksort($stats['sections']);
-    $node_stats = pr_sync_catalog_nodes($dry_run);
-    foreach ($node_stats as $key => $value) {
-        $stats['nodes_' . $key] = $value;
     }
     return $stats;
 }
@@ -3001,19 +3132,6 @@ function pr_sync_catalog_nodes(bool $dry_run = false): array
     }
 
     return $stats;
-}
-
-/**
- * Fold a sheet string or node name for unique binding. Case, punctuation, and extra
- * spaces drop out so `LOMA` matches `Loma` without matching `Loma XL`.
- */
-function pr_fold_label(string $name): string
-{
-    $name = html_entity_decode($name, ENT_QUOTES, 'UTF-8');
-    $name = strtolower(trim($name));
-    $name = preg_replace("/['’`]/u", '', $name) ?? $name;
-    $name = preg_replace('/[^a-z0-9]+/', ' ', $name) ?? $name;
-    return trim($name);
 }
 
 /**
