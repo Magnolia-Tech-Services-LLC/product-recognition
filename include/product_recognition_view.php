@@ -1397,7 +1397,9 @@ function pr_view_product_rows(int $resource): array
             'subclass2' => (string)($identity['subclass2'] ?? ''),
             'colorway' => $row_cw,
             # Tagged resources already have a model; the vote share is not a suggestion score.
-            'confidence' => $prefer === [] ? ($identity['confidence'] ?? $confidence) : $confidence,
+            'confidence' => ($prefer === [] && !($pick !== null && $pick['region_index'] !== null))
+                ? ($identity['confidence'] ?? $confidence)
+                : $confidence,
             'fallback' => false,
         ];
     }

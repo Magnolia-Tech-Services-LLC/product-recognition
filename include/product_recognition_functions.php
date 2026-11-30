@@ -1778,7 +1778,13 @@ function pr_classify(int $limit, bool $dry_run = false): array
     if (!$dry_run) {
         set_sysvar('product_recognition_classify_position', (string)$stats['last']);
     }
-    $stats['regions'] = pr_classify_regions($limit, $dry_run);
+    # The whole-image rows above are already written; a failure here must not discard them.
+    try {
+        $stats['regions'] = pr_classify_regions($limit, $dry_run);
+    } catch (Throwable $e) {
+        logScript('product_recognition: per-bag pass failed: ' . $e->getMessage());
+        $stats['regions'] = ['regions' => 0, 'suggested' => 0, 'error' => 1];
+    }
     return $stats;
 }
 
@@ -1857,6 +1863,7 @@ function pr_classify_regions(int $limit, bool $dry_run = false): array
             $seen = (int)ps_value(
                 "SELECT COUNT(*) AS value FROM product_suggestion
                   WHERE resource = ? AND region_index = ?
+                    AND state <> 'orphaned'
                     AND (state <> 'tried' OR created > DATE_SUB(NOW(), INTERVAL 30 DAY))",
                 array("i", $resource, "i", $i),
                 0
@@ -1888,10 +1895,11 @@ function pr_classify_regions(int $limit, bool $dry_run = false): array
             if ($outcome === 'transient') {
                 $stats['failed']++;
                 if (pr_region_failure_stop(++$consecutive_failures)) {
-                    # The service is down or wedged: stop quietly, keep the cursor, let the
-                    # rest of the night's stages run.
+                    # The service is down or wedged: stop quietly and let the rest of the night's
+                    # stages run. The cursor moves past this resource, so a photo whose masks
+                    # always fail cannot pin the pass in place; it is retried after a lap.
                     $stats['stopped_early'] = 1;
-                    $stats['last'] = max($resumed_from, $resource - 1);
+                    $stats['last'] = $resource;
                     $stop = true;
                     break;
                 }
@@ -2335,6 +2343,12 @@ function pr_accept_suggestion(int $suggestion, int $user): string
     $existing_leaves = pr_resource_model_leaves($resource);
     $multi = pr_stored_region_count($resource) > 1;
     $plan = pr_review_pick_plan($suggestion, $existing_leaves, $node, $multi);
+    # A crop-keyed row outlives a hand-tag or picker Name (nothing closes it). Once every bag
+    # has a Name there is no bag left for it: accepting would add a surplus Name.
+    if ($plan === 'accept' && $row['region_index'] !== null && !in_array($node, $existing_leaves, true)
+        && count($existing_leaves) >= pr_stored_region_count($resource)) {
+        $plan = 'keep';
+    }
     if ($plan === 'keep') {
         return 'keep';
     }
