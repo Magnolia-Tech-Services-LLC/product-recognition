@@ -1030,9 +1030,14 @@ function pr_bag_service_problem(int $status): string
  * Memory budget for the competitor pool. Each candidate is about 230 bytes of JSON on the wire and about
  * 7.7 KB in the service (a 768-float vector and a 1152-float histogram, float32), and the service keeps the
  * last two candidate lists, so 30,000 competitors is about 7 MB per request and about 460 MB held there.
- * Below the cap nothing changes. Above it the pool is cut to competitors that share a product or colorway
- * with a seed or have no known product (the service counts those as rivals for any query; the only others that set a seed's margin by product, or rival its colorway), and if that
- * is still over the cap the lowest resource ids are kept, with a log line.
+ * Below the cap nothing changes. Above it, a competitor is kept when it can still move a score:
+ *  - colorway gate (service pool 1): its product is one of the query photo's products (a seed's product, in
+ *    practice), or it has no product (product 0), which the service counts as a rival colorway for any query;
+ *  - pair gate (service pool 2): it sits on a non-empty shoot. The service ranks every candidate on the query's
+ *    shoot as a rival for the pair margin whatever its product or colorway, and queries (every current
+ *    cutout) can be on any shoot, so only competitors with no shoot are cut by this rule;
+ *  - it shares a colorway with a seed (a rival colorway for that seed's product).
+ * What is left is cut to the lowest resource ids if it is still over the cap. Both steps log one line.
  */
 const PR_BAG_COMPETITOR_CAP = 30000;
 
@@ -1056,14 +1061,14 @@ function pr_bag_trim_competitors(array $competitors, array $seeds = [], int $cap
             $products[(int)$seed['product']] = true;
             $colorways[(int)$seed['colorway']] = true;
         }
-        $competitors = array_values(array_filter($competitors, static fn(array $c): bool => (int)$c['product'] === 0 || isset($products[(int)$c['product']]) || isset($colorways[(int)$c['colorway']])));
+        $competitors = array_values(array_filter($competitors, static fn(array $c): bool => (int)$c['product'] === 0 || (string)($c['shoot'] ?? '') !== '' || isset($products[(int)$c['product']]) || isset($colorways[(int)$c['colorway']])));
     }
     $related = count($competitors);
     if ($related > $cap) {
         usort($competitors, static fn(array $a, array $b): int => (int)$a['resource'] <=> (int)$b['resource']);
         $competitors = array_slice($competitors, 0, $cap);
     }
-    $note = sprintf('competitor pool capped: %d single-cutout photos, %d share a product or colorway with a seed, %d sent (cap %d)',
+    $note = sprintf('competitor pool capped: %d single-cutout photos, %d can still move a score, %d sent (cap %d)',
                     $before, $related, count($competitors), $cap);
     return $competitors;
 }

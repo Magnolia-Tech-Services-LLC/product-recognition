@@ -845,6 +845,11 @@ $bag_cut = pr_bag_trim_competitors($bag_pool(100), $bag_seeds, 50);
 pr_check("competitor pool: over the cap it keeps the competitors that share a product or colorway with a seed",
          count($bag_cut) === 47 && array_reduce($bag_cut, static fn(bool $ok, array $c): bool => $ok && ($c['product'] === 7 || $c['colorway'] === 2), true));
 $bag_hard = pr_bag_trim_competitors($bag_pool(100), $bag_seeds, 10);
+$bag_shooted = array_map(static fn(array $c): array => $c['resource'] % 10 === 1 ? ['shoot' => '10,20'] + $c : $c, $bag_pool(100));
+$bag_kept = pr_bag_trim_competitors($bag_shooted, $bag_seeds, 50);
+pr_check("competitor pool: a competitor on a shoot is kept even when its product and colorway are unrelated to every seed (it is a pair-margin rival)",
+         count(array_filter($bag_kept, static fn(array $c): bool => $c['resource'] % 10 === 1 && $c['product'] !== 7 && $c['colorway'] !== 2)) > 0
+         && count(array_filter($bag_cut, static fn(array $c): bool => $c['resource'] % 10 === 1 && $c['product'] !== 7 && $c['colorway'] !== 2)) === 0);
 pr_check("competitor pool: still over the cap after that, the lowest resource ids stay and the size is exactly the cap",
          count($bag_hard) === 10 && max(array_column($bag_hard, 'resource')) === (int)array_values(array_filter(range(1, 100), static fn(int $i): bool => $i % 3 === 0 || $i % 5 === 0))[9]);
 pr_check("competitor pool: with no seeds given only the hard cap applies",
