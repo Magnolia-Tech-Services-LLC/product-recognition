@@ -483,74 +483,109 @@ function pr_sheet_rows_from_value_ranges(array $value_ranges): array
 }
 
 /**
- * Sheet categories whose Product Name reads "MODEL - Colorway". Left out on purpose: Apparel
- * (size tails), Golf Clubs / Golf Set, and Accessories (gloves, patches and headcovers end in a
- * size, country or club, not a colorway). Accessories need a rule of their own before they join.
+ * Fold a sheet string or node name for unique binding. Case, punctuation, and extra
+ * spaces drop out so `LOMA` matches `Loma` without matching `Loma XL`.
  */
-const PR_SHEET_CATALOG_CATEGORIES = ['Golf Bags', 'Soft Goods', 'Headwear', 'Sunday Snow'];
+function pr_fold_label(string $name): string
+{
+    $name = html_entity_decode($name, ENT_QUOTES, 'UTF-8');
+    $name = strtolower(trim($name));
+    $name = preg_replace("/['’`]/u", '', $name) ?? $name;
+    $name = preg_replace('/[^a-z0-9]+/', ' ', $name) ?? $name;
+    return trim($name);
+}
 
 /**
- * Map sellable sheet rows onto `product_catalog` rows, keyed by SKU.
+ * Plan what the Master Product List does to `product_catalog`. Pure: the caller supplies what
+ * the catalog and the Model field already hold, and writes the result.
  *
- * Same shape the PDF ingest writes (pr_split_product): model_text is the text before the first
- * spaced " - ", uppercased (`LOMA`, `BIG RIG`, `S-CLASS LOMA`); colorway_text is everything after
- * it (`Evergreen`, `Bob Marley - Black`), never the Color column (`Green/White`). Only the first
- * spaced separator splits, so a hyphenated model (`S-CLASS`) stays whole. A leading "(...)" tag
- * on the model (`(COSTCO USA DROPSHIP)`) is a channel, not part of the model, and is dropped.
+ * Existing SKUs (matched case-insensitively) are never rewritten: section, product, model_text,
+ * colorway_text, UPC and description stay as they are. Only category, family and status are
+ * filled, and only where the stored value is empty.
  *
- * A row is left out, and counted under its reason, when it is not sellable, its category is not
- * in PR_SHEET_CATALOG_CATEGORIES, it has no SKU, or its name has no spaced separator (no colorway
- * to record). The first row for a SKU wins.
+ * A new SKU is added only when it is a Golf Bags row whose Product Name has a spaced " - "
+ * separator and whose model (text before the first separator) already exists, matched by
+ * pr_fold_label, as a catalog model_text or a Model leaf. It is stored under that existing
+ * spelling, so this path never invents a Model. colorway_text is the text after the separator,
+ * never the Color column. Everything else is left out and counted by reason.
  *
  * @param list<array<string,string>> $sheet_rows rows from pr_sheet_rows_from_value_ranges()
- * @return array{rows:array<string,array<string,string>>,skipped:array<string,int>}
+ * @param array<string,array<string,string>> $existing lower-cased SKU => stored category/family/status
+ * @param array<string,string> $known_models folded model => spelling to store
+ * @return array{add:array<string,array<string,string>>,fill:array<string,array<string,string>>,unchanged:int,skipped:array<string,int>}
  */
-function pr_catalog_rows_from_sheet(array $sheet_rows): array
+function pr_catalog_plan_from_sheet(array $sheet_rows, array $existing, array $known_models): array
 {
-    $rows = [];
+    $add = [];
+    $fill = [];
+    $unchanged = 0;
     $skipped = [];
+    $seen = [];
+    $skip = static function (string $why) use (&$skipped): void {
+        $skipped[$why] = ($skipped[$why] ?? 0) + 1;
+    };
     foreach ($sheet_rows as $r) {
-        $reason = '';
-        $parts = [];
         if (($r['source'] ?? '') !== 'sellable') {
-            $reason = 'not sellable';
-        } elseif (!in_array($r['category'], PR_SHEET_CATALOG_CATEGORIES, true)) {
-            $reason = 'category not catalogued';
-        } elseif ($r['sku'] === '' || strlen($r['sku']) > 32) {
-            $reason = 'no usable SKU';
-        } else {
-            $parts = preg_split('/\s+-\s+/', $r['product_name'], 2) ?: [];
-            if (count($parts) < 2) {
-                $reason = 'no model - colorway separator';
-            } else {
-                $model = trim((string)preg_replace('/^\([^)]*\)\s*/', '', $parts[0]));
-                $colorway = trim($parts[1]);
-                if ($model === '' || $colorway === '') {
-                    $reason = 'no model - colorway separator';
-                }
-            }
-        }
-        if ($reason === '' && isset($rows[$r['sku']])) {
-            $reason = 'duplicate SKU';
-        }
-        if ($reason !== '') {
-            $skipped[$reason] = ($skipped[$reason] ?? 0) + 1;
+            $skip('not sellable');
             continue;
         }
+        $sku = $r['sku'];
+        $key = strtolower(rtrim($sku));
+        if ($key === '' || strlen($sku) > 32) {
+            $skip('no usable SKU');
+            continue;
+        }
+        if (isset($seen[$key])) {
+            $skip('duplicate SKU');
+            continue;
+        }
+        $seen[$key] = true;
         $status = strtolower($r['status']);
-        $rows[$r['sku']] = [
-            'sku' => $r['sku'],
-            'section' => $r['category'],
+        $status = $status === '' ? '' : substr($status, 0, 32);
+        if (isset($existing[$key])) {
+            $have = $existing[$key];
+            $set = [];
+            foreach (['category' => $r['category'], 'family' => $r['family'], 'status' => $status] as $col => $value) {
+                if ((string)($have[$col] ?? '') === '' && $value !== '') {
+                    $set[$col] = $value;
+                }
+            }
+            if ($set === []) {
+                $unchanged++;
+            } else {
+                $fill[$sku] = $set;
+            }
+            continue;
+        }
+        if ($r['category'] !== 'Golf Bags') {
+            $skip('not a bag');
+            continue;
+        }
+        $parts = preg_split('/\s+-\s+/', $r['product_name'], 2) ?: [];
+        $model = trim((string)preg_replace('/^\([^)]*\)\s*/', '', $parts[0] ?? ''));
+        $colorway = trim($parts[1] ?? '');
+        if (count($parts) < 2 || $model === '' || $colorway === '') {
+            $skip('no separator');
+            continue;
+        }
+        $stored = $known_models[pr_fold_label($model)] ?? null;
+        if ($stored === null) {
+            $skip('unknown model');
+            continue;
+        }
+        $add[$sku] = [
+            'sku' => $sku,
+            'section' => 'Golf Bags',
             'product' => $r['product_name'],
-            'model_text' => mb_strtoupper($model, 'UTF-8'),
+            'model_text' => $stored,
             'colorway_text' => $colorway,
             'category' => $r['category'],
             'family' => $r['family'],
-            'status' => $status === '' ? 'active' : substr($status, 0, 32),
+            'status' => $status === '' ? 'active' : $status,
         ];
     }
     ksort($skipped);
-    return ['rows' => $rows, 'skipped' => $skipped];
+    return ['add' => $add, 'fill' => $fill, 'unchanged' => $unchanged, 'skipped' => $skipped];
 }
 
 /** Primary key of one product_sheet_row. Two sheet rows with the same key are one row. */

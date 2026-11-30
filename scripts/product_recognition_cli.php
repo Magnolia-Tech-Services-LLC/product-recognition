@@ -256,8 +256,18 @@ switch ($mode) {
         foreach ($stats['sections'] as $section => $n) {
             printf("  %-40s %3d\n", $section, $n);
         }
+        if ($values_file !== null) {
+            printf("  filled    %d (category/family/status left empty on existing SKUs)\n", $stats['filled']);
+        }
         foreach ($stats['skipped'] ?? [] as $why => $n) {
             printf("  left out: %-32s %3d\n", $why, $n);
+        }
+        if ($values_file !== null) {
+            printf("SKUs %s: %s\n", $dry_run ? 'that would be added' : 'added', implode(', ', $stats['added_skus']) ?: '(none)');
+            foreach (['colorway' => 'Colorway', 'collab' => 'Collaboration', 'model' => 'Model (catalog-only model, no leaf)'] as $kind => $label) {
+                printf("%s leaves %s for these rows (%d): %s\n", $label, $dry_run ? 'it would create' : 'created', count($stats['planned'][$kind]),
+                       implode('; ', $stats['planned'][$kind]) ?: '(none)');
+            }
         }
         if (isset($stats['nodes_model_created'])) {
             printf(

@@ -33,46 +33,66 @@ pr_check("refuses a body that is not batchGet, a missing file, and a one-range b
          && pr_sheet_rows_from_value_ranges([$mpl_ranges[0]])['error'] !== null
          && pr_sheet_rows_from_value_ranges([])['rows'] === []);
 
-$cat = pr_catalog_rows_from_sheet($mpl['rows']);
-$rows = $cat['rows'];
-$pick = static fn(string $sku): array => $rows[$sku] ?? [];
+# What the catalog and the Model field hold, stubbed: folded model => spelling to store.
+# pr_field_leaves(pr_product_field()) would supply the second half on a DAM.
+$mpl_catalog_models = ['loma' => 'LOMA', 'el camino' => 'EL CAMINO', 'ryder' => 'RYDER'];
+$mpl_leaf_models = ['Big Rig' => 'Big Rig'];
+$known = static function (bool $with_big_rig) use ($mpl_catalog_models, $mpl_leaf_models): array {
+    $out = $mpl_catalog_models;
+    if ($with_big_rig) {
+        foreach ($mpl_leaf_models as $leaf) {
+            $out[pr_fold_label($leaf)] = $leaf;
+        }
+    }
+    return $out;
+};
+$pdf_row = ['category' => '', 'family' => '', 'status' => 'active'];   # as the PDF ingest left it
+$existing = ['bag101' => $pdf_row];                                    # stored lower-case, sheet says BAG101
 
+$plan = pr_catalog_plan_from_sheet($mpl['rows'], $existing, $known(false));
+$add = $plan['add'];
+pr_check("existing SKU (matched case-insensitively) is never added or rewritten, only filled",
+         !isset($add['BAG101']) && array_keys($plan['fill']) === ['BAG101']
+         && array_keys($plan['fill']['BAG101']) === ['category', 'family']
+         && $plan['fill']['BAG101'] === ['category' => 'Golf Bags', 'family' => 'Loma']);
+pr_check("an existing row with nothing to fill counts as unchanged",
+         pr_catalog_plan_from_sheet($mpl['rows'], ['bag101' => ['category' => 'x', 'family' => 'y', 'status' => 'z']], $known(false))['unchanged'] === 1);
 foreach ([
     'BAG101-EVG' => ['LOMA', 'Evergreen'],
     'BAG301-EVG' => ['EL CAMINO', 'Evergreen'],
     'BAG401-EVG' => ['RYDER', 'Evergreen'],
-    'BAG701-EVG' => ['BIG RIG', 'Evergreen'],
-    'BAG701-GNY' => ['BIG RIG', 'Augusta'],
     'BAG132' => ['LOMA', 'Lavender'],
-    'BAG101' => ['LOMA', 'Matte Black'],
 ] as $sku => [$model, $colorway]) {
-    pr_check("$sku maps to model $model, colorway $colorway",
-             $pick($sku)['model_text'] === $model && $pick($sku)['colorway_text'] === $colorway);
+    pr_check("$sku is added as $model / $colorway",
+             ($add[$sku]['model_text'] ?? '') === $model && ($add[$sku]['colorway_text'] ?? '') === $colorway);
 }
-pr_check("the Color column (Green/White, Green/Yellow) is never the colorway",
-         $pick('BAG101-EVG')['colorway_text'] !== 'Green/White'
-         && $pick('BAG701-GNY')['colorway_text'] !== 'Green/Yellow'
-         && !str_contains(json_encode($rows), 'Green\/White'));
-pr_check("Evergreen row carries the sheet's family and status, lowercase",
-         $pick('BAG101-EVG')['family'] === 'Loma' && $pick('BAG101-EVG')['category'] === 'Golf Bags'
-         && $pick('BAG101-EVG')['status'] === 'active' && $pick('BAG701-GNY')['status'] === 'depleting'
-         && $pick('BAG101-EVG')['product'] === 'LOMA - Evergreen');
-pr_check("only the first spaced separator splits: hyphenated model and multi-part colorway stay whole",
-         $pick('BAG101-CRM')['model_text'] === 'S-CLASS LOMA' && $pick('BAG101-CRM')['colorway_text'] === 'Cream'
-         && $pick('BAG101-BM-BLK')['model_text'] === 'LOMA' && $pick('BAG101-BM-BLK')['colorway_text'] === 'Bob Marley - Black');
-pr_check("a leading channel tag is not part of the model",
-         $pick('BAG603-CB-TA')['model_text'] === 'PACIFIC CART BAG' && $pick('BAG603-CB-TA')['colorway_text'] === 'Toasted Almond');
-pr_check("headwear and soft goods split the same way",
-         $pick('HAT123')['model_text'] === 'DAD HAT' && $pick('BPACK101-BLK')['model_text'] === 'BALBOA 24L BACKPACK'
-         && $pick('BPACK101-BLK')['colorway_text'] === 'Matte Black');
-pr_check("apparel, clubs, sets and accessories stay out, each counted",
-         !isset($rows['CT100-FRB-L']) && !isset($rows['COS-PY-SET']) && !isset($rows['COS-PY-KC'])
-         && ($cat['skipped']['category not catalogued'] ?? 0) === 4);
-pr_check("SMU rows never reach the catalog; a repeated SKU is kept once",
-         ($cat['skipped']['not sellable'] ?? 0) === 2 && count($rows) === 14
-         && count(array_unique(array_keys($rows))) === count($rows));
-pr_check("a row with no spaced separator is left out, not guessed at",
-         pr_catalog_rows_from_sheet([[
-             'source' => 'sellable', 'category' => 'Golf Bags', 'sku' => 'X1', 'product_name' => 'BELT',
-             'family' => 'Belt', 'color' => 'Black', 'status' => 'Active',
-         ]])['skipped'] === ['no model - colorway separator' => 1]);
+pr_check("the Color column (Green/White) is never the colorway",
+         !str_contains(json_encode($add), 'Green\/White') && $add['BAG101-EVG']['colorway_text'] !== 'Green/White');
+pr_check("added row carries the sheet's category, family and lowercase status",
+         $add['BAG101-EVG']['section'] === 'Golf Bags' && $add['BAG101-EVG']['family'] === 'Loma'
+         && $add['BAG101-EVG']['status'] === 'active' && $add['BAG101-EVG']['product'] === 'LOMA - Evergreen');
+pr_check("Big Rig is skipped as an unknown model until a Big Rig leaf exists",
+         !isset($add['BAG701-EVG']) && !isset($add['BAG701-GNY']) && ($plan['skipped']['unknown model'] ?? 0) >= 2);
+$with_leaf = pr_catalog_plan_from_sheet($mpl['rows'], $existing, $known(true));
+pr_check("with a 'Big Rig' Model leaf, Big Rig is added under the leaf's spelling (Augusta included)",
+         ($with_leaf['add']['BAG701-GNY']['model_text'] ?? '') === 'Big Rig'
+         && ($with_leaf['add']['BAG701-GNY']['colorway_text'] ?? '') === 'Augusta'
+         && ($with_leaf['add']['BAG701-EVG']['model_text'] ?? '') === 'Big Rig');
+pr_check("model matching folds case and punctuation: 'S-CLASS LOMA' needs its own model, 'LOMA' does not stand in",
+         !isset($add['BAG101-CRM']));
+pr_check("a model-less-spelling never creates one: every added model_text is a known spelling",
+         array_diff(array_column($with_leaf['add'], 'model_text'), array_values($known(true))) === []);
+pr_check("not-a-bag rows (apparel, headwear, clubs) are skipped, and counted",
+         !isset($add['CT100-FRB-L']) && !isset($add['HAT123']) && !isset($add['COS-PY-KC'])
+         && ($plan['skipped']['not a bag'] ?? 0) >= 4);
+pr_check("SMU rows are not added (the parser already collapsed the repeated row)",
+         ($plan['skipped']['not sellable'] ?? 0) === 2);
+
+$row = static fn(string $sku, string $name): array => [
+    'source' => 'sellable', 'category' => 'Golf Bags', 'sku' => $sku, 'product_name' => $name,
+    'family' => 'Ranger', 'color' => 'Black', 'status' => 'Active',
+];
+$edge = pr_catalog_plan_from_sheet([$row('R1', 'RANGER - Black'), $row('R2', 'LOMA'), $row('R3', '(COSTCO) LOMA - Cream')], [], $known(false));
+pr_check("'RANGER - Black' with no Ranger anywhere is skipped as an unknown model; no separator is its own reason",
+         $edge['skipped'] === ['no separator' => 1, 'unknown model' => 1] && array_keys($edge['add']) === ['R3']
+         && $edge['add']['R3']['model_text'] === 'LOMA');
