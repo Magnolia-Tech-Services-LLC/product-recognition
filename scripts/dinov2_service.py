@@ -323,8 +323,13 @@ def identify(
     image: Optional[UploadFile] = File(None),
     k: int = Form(10),
     top_n: int = Form(3),
+    neighbors_only: bool = Form(False),
 ):
-    """Rank models for one resource by a similarity-weighted vote over its k nearest references."""
+    """Rank models for one resource by a similarity-weighted vote over its k nearest references.
+
+    neighbors_only skips the vote: candidates comes back empty (top_similarity and
+    top_reference too), for callers that read only the neighbour list.
+    """
     vspace = get_space(space)
     matrix, resources, labels = load_references(db, vspace)
     if len(resources) == 0:
@@ -358,7 +363,10 @@ def identify(
         raise HTTPException(status_code=400, detail="Invalid vector norm")
 
     sims = matrix @ (query / norm).astype(np.float32)
-    candidates, top_sim, top_ref = vote(sims, resources, labels, k, exclude_resource=resource)
+    if neighbors_only:
+        candidates, top_sim, top_ref = [], 0.0, None
+    else:
+        candidates, top_sim, top_ref = vote(sims, resources, labels, k, exclude_resource=resource)
     # The top-3 candidate list is already summed by model. Family and sub-class
     # are a second sum over these neighbors, so the cut has to travel with them:
     # the same mask-then-cut as vote(), not a cut that drops self afterwards.

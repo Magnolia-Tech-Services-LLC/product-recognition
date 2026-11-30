@@ -543,6 +543,7 @@ function pr_colorway_report_identify(int $resource, int $wide): ?array
         'resource' => $resource,
         'k' => $wide,
         'top_n' => 3,
+        'neighbors_only' => 'true',
     ], null, 600, 10, $http_status);
     if ($result === null) {
         if ($http_status === 404) {
@@ -1089,6 +1090,7 @@ function pr_colorway_crop_identify(string $mask, int $wide): ?array
         'space' => $product_recognition_space,
         'k' => $wide,
         'top_n' => 3,
+        'neighbors_only' => 'true',
     ], $mask, 600, 10);
 }
 
