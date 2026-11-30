@@ -62,6 +62,12 @@ $pr_cli_run = function (callable $fn) use ($dry_run) {
         return $fn();
     }
     $out = pr_with_lock(function () use ($fn) {
+        # product_region needs its UNIQUE key before any stage can commit regions (#38).
+        $problem = pr_region_ensure_unique_key();
+        if ($problem !== '') {
+            fwrite(STDERR, "product_recognition: $problem\n");
+            exit(1);
+        }
         return ['result' => $fn()];
     });
     if (!empty($out['locked'])) {
@@ -484,6 +490,11 @@ switch ($mode) {
         }
         if ($refs === []) {
             fwrite(STDERR, "Usage: --regions --resource=N [--resource=M ...]\n");
+            exit(1);
+        }
+        $problem = pr_region_ensure_unique_key();
+        if ($problem !== '') {
+            fwrite(STDERR, "product_recognition: $problem\n");
             exit(1);
         }
         $run = pr_regions_run($refs, function (int $ref, ?string &$error): array {

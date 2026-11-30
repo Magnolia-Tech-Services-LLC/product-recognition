@@ -819,8 +819,11 @@ pr_check("wiring: a failing cutout is judged by pr_bag_failure_plan, probing the
 pr_check("wiring: the match pass drops stale feature rows before it looks for seeds, so a night with no seeds still does",
          preg_match('/pr_bag_drop_stale_pass\(.*?pr_bag_load_seeds\(/s', $bag_fn('pr_bag_run_match')) === 1);
 pr_check("wiring: every writing CLI mode creates the tables and checks the UNIQUE keys first; seeds, queries and competitors skip resources in the deletion state",
-         substr_count($bag_match_src, 'pr_bag_prepare_tables();') === 3 && str_contains($bag_fn('pr_bag_ensure_unique_keys'), 'ADD UNIQUE KEY')
-         && !str_contains($bag_fn('pr_bag_ensure_unique_keys'), 'DELETE')
+         substr_count($bag_match_src, 'pr_bag_prepare_tables();') === 3 && str_contains($bag_fn('pr_ensure_unique_key'), 'ADD UNIQUE KEY')
+         && !str_contains($bag_fn('pr_ensure_unique_key'), 'DELETE')
+         && str_contains($bag_fn('pr_bag_ensure_unique_keys'), 'pr_ensure_unique_key(')
+         && substr_count((string)file_get_contents(__DIR__ . '/product_recognition_cli.php'), 'pr_region_ensure_unique_key()') === 2
+         && str_contains((string)file_get_contents(__DIR__ . '/pr_pin_campaign.php'), 'pr_region_ensure_unique_key()')
          && str_contains($bag_fn('pr_bag_current_cutouts'), 'pr_bag_live_sql') && str_contains($bag_fn('pr_bag_load_competitors'), 'pr_bag_live_sql')
          && str_contains($bag_fn('pr_bag_load_cutout_page'), 'pr_bag_live_sql') && str_contains($bag_feat, 'pr_bag_live_sql'));
 pr_check("wiring: the panel and the review tab compute blocked with the same function, the panel hides Accept on a blocked match, and the tab cuts its page after blocked is known",

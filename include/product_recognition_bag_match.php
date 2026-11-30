@@ -68,32 +68,63 @@ function pr_bag_unique_keys(): array
 }
 
 /**
- * Make sure each table has its UNIQUE key, adding it when the table was created without one. Duplicate
- * rows are never deleted: with any, the key is not added and the message says so.
+ * Make sure one table has its UNIQUE key, adding it when the table was created without one. Duplicate
+ * rows are never deleted: with any, the key is not added and the message says so. A table that does
+ * not exist yet is skipped.
+ *
+ * @param list<string> $columns
+ * @return string '' when the key is there, else why a writing run must not go on
+ */
+function pr_ensure_unique_key(string $table, string $name, array $columns): string
+{
+    $rows = ps_query(
+        "SELECT INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME FROM information_schema.STATISTICS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
+        ['s', $table]
+    );
+    if ($rows === []) {
+        return '';
+    }
+    $action = pr_bag_unique_key_action($rows, $name, $columns);
+    if ($action === 'ok') {
+        return '';
+    }
+    $cols = implode(', ', $columns);
+    $dupes = (int)ps_value("SELECT COUNT(*) AS value FROM (SELECT 1 FROM $table GROUP BY $cols HAVING COUNT(*) > 1) d", [], 0);
+    if ($dupes > 0) {
+        return "$table has $dupes duplicated ($cols) groups, so its UNIQUE key cannot be added; nothing was deleted. "
+            . 'Remove the duplicates (keep the newest row of each) and run again';
+    }
+    ps_query("ALTER TABLE $table " . ($action === 'replace' ? "DROP INDEX $name, " : '') . "ADD UNIQUE KEY $name ($cols)");
+    return '';
+}
+
+/**
+ * The bag tables' UNIQUE keys.
  *
  * @return string '' when every key is there, else why a writing run must not go on
  */
 function pr_bag_ensure_unique_keys(): string
 {
     foreach (pr_bag_unique_keys() as $table => $key) {
-        $rows = ps_query(
-            "SELECT INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME FROM information_schema.STATISTICS
-              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
-            ['s', $table]
-        );
-        $action = pr_bag_unique_key_action($rows, $key['name'], $key['columns']);
-        if ($action === 'ok') {
-            continue;
+        $problem = pr_ensure_unique_key($table, $key['name'], $key['columns']);
+        if ($problem !== '') {
+            return $problem;
         }
-        $cols = implode(', ', $key['columns']);
-        $dupes = (int)ps_value("SELECT COUNT(*) AS value FROM (SELECT 1 FROM $table GROUP BY $cols HAVING COUNT(*) > 1) d", [], 0);
-        if ($dupes > 0) {
-            return "$table has $dupes duplicated ($cols) groups, so its UNIQUE key cannot be added; nothing was deleted. "
-                . 'Remove the duplicates (keep the newest row of each) and run again';
-        }
-        ps_query("ALTER TABLE $table " . ($action === 'replace' ? "DROP INDEX {$key['name']}, " : '') . "ADD UNIQUE KEY {$key['name']} ($cols)");
     }
     return '';
+}
+
+/**
+ * product_region's UNIQUE key on resource, which pr_commit_regions' ON DUPLICATE KEY UPDATE needs
+ * (#38). ResourceSpace builds the index from dbstruct without the unique flag, so a fresh install has a
+ * plain KEY and every re-cut would add a row. Run by the CLI writing stages, never by a web request.
+ *
+ * @return string '' when the key is there (or the table is not created yet), else why a run must stop
+ */
+function pr_region_ensure_unique_key(): string
+{
+    return pr_ensure_unique_key('product_region', 'resource', ['resource']);
 }
 
 /**
