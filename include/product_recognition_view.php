@@ -844,10 +844,8 @@ function pr_ensure_regions(int $ref, ?string &$read_error = null): array
 
     $path = pr_preview_path($ref);
     if ($path !== null) {
+        # Only an I/O failure is a read error. A file that reads but will not decode is a settled "no product", as before.
         $read_error = pr_probe_file($path);
-        if ($read_error === null) {
-            pr_read_image($path, $read_error);
-        }
         if ($read_error !== null) {
             logScript("product_recognition: resource $ref preview unreadable ($read_error); skipped, nothing cached");
             return [];
