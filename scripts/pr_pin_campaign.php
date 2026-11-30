@@ -17,6 +17,11 @@ if (!pr_is_configured()) {
 }
 
 $dry_run = in_array('--dry-run', $argv, true);
+# It cuts regions into product_region, which needs its UNIQUE key (#38).
+if (!$dry_run && ($problem = pr_region_ensure_unique_key()) !== '') {
+    fwrite(STDERR, "product_recognition: $problem\n");
+    exit(1);
+}
 $do_calibrate = in_array('--calibrate', $argv, true);
 $per_model = 5;
 $max_models = 20;
