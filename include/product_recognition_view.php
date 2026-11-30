@@ -5,20 +5,122 @@
  * (studio trim → tight box + transparent PNG mask) and what name to put next to it.
  */
 
-function pr_open_image(string $path)
+/** Consecutive photos whose file cannot be read before a --regions run gives up (#39). */
+const PR_REGIONS_MAX_READ_ERRORS = 20;
+
+/**
+ * Run a file read with PHP warnings swallowed. `@` is not enough: ResourceSpace's errorhandler() ignores
+ * error_reporting and exits the process on any warning (#39), so the read gets its own handler.
+ *
+ * @template T
+ * @param callable():T $read
+ * @return T
+ */
+function pr_quiet_read(callable $read)
 {
-    $info = @getimagesize($path);
-    if ($info === false) {
+    set_error_handler(static fn(): bool => true);
+    try {
+        return $read();
+    } finally {
+        restore_error_handler();
+    }
+}
+
+/**
+ * Open an image for GD. Null on any failure, with the reason in $error (missing, unreadable, empty, I/O error,
+ * not an image, corrupt). Never warns, never exits.
+ *
+ * @return \GdImage|null
+ */
+function pr_read_image(string $path, ?string &$error = null)
+{
+    $error = null;
+    if (!pr_quiet_read(static fn() => is_file($path))) {
+        $error = 'file missing';
         return null;
     }
-    $im = match ($info[2]) {
-        IMAGETYPE_JPEG => @imagecreatefromjpeg($path),
-        IMAGETYPE_PNG => @imagecreatefrompng($path),
-        IMAGETYPE_GIF => @imagecreatefromgif($path),
+    if (!pr_quiet_read(static fn() => is_readable($path))) {
+        $error = 'file not readable';
+        return null;
+    }
+    $size = pr_quiet_read(static fn() => filesize($path));
+    if ($size === false || $size === 0) {
+        $error = $size === 0 ? 'file empty' : 'file size unreadable';
+        return null;
+    }
+    $info = pr_quiet_read(static fn() => getimagesize($path));
+    if ($info === false) {
+        $error = 'not a readable image';
+        return null;
+    }
+    $im = pr_quiet_read(static fn() => match ($info[2]) {
+        IMAGETYPE_JPEG => imagecreatefromjpeg($path),
+        IMAGETYPE_PNG => imagecreatefrompng($path),
+        IMAGETYPE_GIF => imagecreatefromgif($path),
         default => (function_exists('imagecreatefromwebp') && $info[2] === IMAGETYPE_WEBP)
-            ? @imagecreatefromwebp($path) : null,
-    };
-    return ($im === false) ? null : $im;
+            ? imagecreatefromwebp($path) : false,
+    });
+    if ($im === false) {
+        $error = 'image could not be decoded';
+        return null;
+    }
+    return $im;
+}
+
+function pr_open_image(string $path)
+{
+    return pr_read_image($path);
+}
+
+/**
+ * Read the whole file once, so an I/O error part way through (errno 5 on a flaky mount) shows up here as a
+ * failure, not later as a warning. Null when fine, otherwise the reason.
+ */
+function pr_probe_file(string $path): ?string
+{
+    $bytes = pr_quiet_read(static fn() => file_get_contents($path));
+    if ($bytes === false) {
+        return pr_quiet_read(static fn() => is_file($path)) ? 'file read failed (I/O error)' : 'file missing';
+    }
+    return $bytes === '' ? 'file empty' : null;
+}
+
+/** The read-error streak after one more photo: grows on a failure, resets on a photo that read fine. */
+function pr_read_streak_next(int $streak, bool $failed): int
+{
+    return $failed ? $streak + 1 : 0;
+}
+
+/**
+ * The --regions loop. $ensure($ref, &$error) returns the boxes and sets $error when the photo could not be
+ * read; $emit($ref, $boxes|null, $error|null) reports each one. Read errors are counted and skipped; $max in a
+ * row stops the run.
+ *
+ * @param list<int> $refs
+ * @return array{done:int,skipped:int,stopped:bool,last:?int,remaining:int}
+ */
+function pr_regions_run(array $refs, callable $ensure, callable $emit, int $max = PR_REGIONS_MAX_READ_ERRORS): array
+{
+    $done = 0;
+    $skipped = 0;
+    $streak = 0;
+    $total = count($refs);
+    foreach (array_values($refs) as $n => $ref) {
+        $error = null;
+        $boxes = $ensure($ref, $error);
+        $streak = pr_read_streak_next($streak, $error !== null);
+        if ($error !== null) {
+            $skipped++;
+            $emit($ref, null, $error);
+        } else {
+            $done++;
+            $emit($ref, $boxes, null);
+        }
+        if ($max > 0 && $streak >= $max) {
+            return ['done' => $done, 'skipped' => $skipped, 'stopped' => true, 'last' => $ref, 'remaining' => $total - $n - 1];
+        }
+    }
+    return ['done' => $done, 'skipped' => $skipped, 'stopped' => false, 'last' => null, 'remaining' => 0];
 }
 
 /**
@@ -316,7 +418,7 @@ function pr_compose_cutout(array $box, array $members, int $width, int $height):
         if ($member['png'] === '') {
             continue;
         }
-        $im = @imagecreatefromstring($member['png']);
+        $im = pr_quiet_read(static fn() => imagecreatefromstring($member['png']));
         if ($im === false) {
             continue;
         }
@@ -709,10 +811,14 @@ function pr_commit_regions(int $ref, string $checksum, array $boxes, array $pngs
  * Empty stored bbox means we already looked (studio, and /segment if it answered)
  * and there is no product instance.
  *
+ * $read_error is set (and nothing is cached) when the preview exists but cannot be read, so the caller can
+ * skip the photo and the next run retries it instead of remembering "no product".
+ *
  * @return list<array{0:float,1:float,2:float,3:float}>
  */
-function pr_ensure_regions(int $ref): array
+function pr_ensure_regions(int $ref, ?string &$read_error = null): array
 {
+    $read_error = null;
     $resource = get_resource_data($ref);
     if ($resource === false) {
         return [];
@@ -737,6 +843,14 @@ function pr_ensure_regions(int $ref): array
     }
 
     $path = pr_preview_path($ref);
+    if ($path !== null) {
+        # Only an I/O failure is a read error. A file that reads but will not decode is a settled "no product", as before.
+        $read_error = pr_probe_file($path);
+        if ($read_error !== null) {
+            logScript("product_recognition: resource $ref preview unreadable ($read_error); skipped, nothing cached");
+            return [];
+        }
+    }
     $boxes = $path !== null ? pr_bboxes_from_image($path) : [];
     $pngs = [];
     if ($boxes === [] && $path !== null) {
@@ -749,7 +863,7 @@ function pr_ensure_regions(int $ref): array
         # and combine the parts' masked cutouts. A rewrite from the preview would be a
         # plain rectangle of the scene (no studio background to trim), not the bag.
         $groups = pr_coalesce_box_groups($seg['boxes']);
-        $size = @getimagesize($path);
+        $size = pr_quiet_read(static fn() => getimagesize($path));
         $boxes = [];
         $pngs = [];
         foreach ($groups as $group) {
