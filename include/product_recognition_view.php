@@ -1493,11 +1493,17 @@ function pr_region_identity(int $ref, string $checksum, int $index, string $mask
         if (is_array($cached) && array_key_exists('colorway', $cached)
             && array_key_exists('model_name', $cached)
             && array_key_exists('model_node', $cached)
-            # Entries written before family_only_vote existed cannot say whether the vote settled
-            # a Name. Recompute them rather than guess: a family string must never post as Name.
-            && array_key_exists('family_only_vote', $cached)
             && ($cached['prefer_models'] ?? null) === $prefer_models) {
             unset($cached['prefer_models']);
+            # Entries written before family_only_vote existed are never refetched (the panel reads
+            # with $may_fetch = false), so derive the flag. Only the aggregate vote that settled a
+            # family and no Name has name_resolved false with the family string as its model_name.
+            if (!array_key_exists('family_only_vote', $cached)) {
+                $cached_family = (string)($cached['family'] ?? '');
+                $cached['family_only_vote'] = ($cached['name_resolved'] ?? true) === false
+                    && $cached_family !== ''
+                    && pr_fold_label((string)$cached['model_name']) === pr_fold_label($cached_family);
+            }
             return $cached + pr_identity_from_identify_result(null);
         }
     }

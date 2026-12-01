@@ -454,12 +454,13 @@ pr_check("name_resolved is false only for a family-only vote, never for a real N
          substr_count($pr_view_rows_src, "'family_only_vote'") >= 2
          && str_contains($pr_view_rows_src, "'family_only_vote' => \$agg['name'] === ''")
          && str_contains($pr_view_rows_src, "!(\$from_identity && (\$identity['family_only_vote'] ?? false))"));
-pr_check("old identify cache entries without family_only_vote are recomputed; family-only rows preselect no sub-class",
-         str_contains($pr_view_rows_src, "array_key_exists('family_only_vote', \$cached)")
+pr_check("old identify cache entries without family_only_vote derive it; family-only rows preselect no sub-class",
+         str_contains($pr_view_rows_src, "if (!array_key_exists('family_only_vote', \$cached))")
+         && str_contains($pr_view_rows_src, "pr_fold_label((string)\$cached['model_name']) === pr_fold_label(\$cached_family)")
          && str_contains($pr_view_rows_src, "'subclass' => \$name_resolved ? (string)(\$identity['subclass'] ?? '') : ''")
          && pr_identity_from_identify_result(null)['family_only_vote'] === false);
 pr_check("apply rejects a chosen sub-class with no matching Name",
-         str_contains($pr_apply_src, '$status = "nomatch"')
+         str_contains($pr_apply_src, '? "nomatch_applied" : "nomatch";')
          && str_contains($pr_apply_src, 'getval("subclass", "")'));
 pr_check("backfill log keeps the pre-wrap cursor and names an empty slice",
          $pr_started !== false
