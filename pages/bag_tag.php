@@ -1,7 +1,7 @@
 <?php
 /**
- * Save the Product and Colorway a person set on one cutout as a seed bag (product_bag_tag).
- * Writes only that row: the photo's own tags are the panel Apply button's job.
+ * Save the Product and Colorway a person set on one cutout as a seed bag (product_bag_tag),
+ * and add missing Product/Colorway/identity metadata to the photo (add-only, never overwrites).
  */
 include "../../../include/boot.php";
 include "../../../include/authenticate.php";

@@ -1127,6 +1127,11 @@ pr_check("language: every product_recognition_bag_* key the screens use is in la
          $bag_missing === [] && count($bag_used) > 10);
 $bag_ui = array_filter($bag_lang, static fn($v, $k): bool => str_starts_with((string)$k, 'product_recognition_bag_') && is_string($v) && str_contains($v, "\u{2014}"), ARRAY_FILTER_USE_BOTH);
 pr_check("language: no em dash in the bag strings", $bag_ui === []);
+pr_check("wiring: pr_bag_save_tag applies add-only metadata via pr_bag_apply_seed_metadata() without removing existing nodes",
+         str_contains($bag_fn('pr_bag_save_tag'), 'pr_bag_apply_seed_metadata(')
+         && str_contains($bag_fn('pr_bag_apply_seed_metadata'), 'add_resource_nodes(')
+         && !str_contains($bag_fn('pr_bag_apply_seed_metadata'), 'pr_remove_other_field_nodes(')
+         && !str_contains($bag_fn('pr_bag_apply_seed_metadata'), 'delete_resource_nodes('));
 
 if (isset($argv[0]) && realpath($argv[0]) === __FILE__) {
     echo "\nall checks passed\n";
