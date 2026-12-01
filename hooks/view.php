@@ -82,6 +82,7 @@ function HookProduct_recognitionViewCustompanels()
                 'family' => 'product_recognition_apply_family',
                 'family_applied' => 'product_recognition_apply_family_applied',
                 'nomatch' => 'product_recognition_apply_nomatch',
+                'nomatch_applied' => 'product_recognition_apply_nomatch_applied',
                 'kept' => 'product_recognition_apply_kept',
                 'none' => 'product_recognition_apply_none',
                 'multi' => 'product_recognition_apply_multi',

@@ -26,16 +26,10 @@ if (enforcePostRequest(false)) {
     if ($subclass_text === PR_BASE_SUBCLASS) {
         $subclass_text = "";
     }
-    if ($model_text === "" && ($subclass_text !== "" || $subclass2_text !== "") && $colorway_text === "" && $collab_text === "") {
-        # A sub-class was chosen but no catalog row matches it. Do not fall back to a family write.
-        $view_params = ["ref" => $resource, "pr_apply" => "nomatch"];
-        if (getval("modal", "") === "true") {
-            $view_params["modal"] = "true";
-        }
-        redirect(generateURL($baseurl . "/pages/view.php", $view_params));
-    }
-    if ($model_text === "" && ($subclass_text !== "" || $subclass2_text !== "")) {
-        # Colorway or collab still applies; the unmatched sub-class must not become a family-only write.
+    $nomatch = $model_text === "" && ($subclass_text !== "" || $subclass2_text !== "");
+    if ($nomatch) {
+        # A sub-class was chosen but no catalog row matches it. Colorway or collab still
+        # applies, but the unmatched sub-class must not become a family-only write.
         $family_text = "";
     }
     $plan = pr_apply_catalog_pick(
@@ -67,6 +61,10 @@ if (enforcePostRequest(false)) {
         $status = "none";
     } else {
         $status = "kept";
+    }
+    if ($nomatch) {
+        # The message must say the product was not matched, whatever else applied.
+        $status = ($color_changed || $collab_changed) ? "nomatch_applied" : "nomatch";
     }
 }
 

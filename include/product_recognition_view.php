@@ -1437,6 +1437,8 @@ function pr_identity_from_identify_result(?array $result, array $leaf_models = [
                 'subclass' => $agg['subclass'],
                 'subclass2' => $agg['subclass2'],
                 'name_resolved' => $agg['name'] !== '',
+                # Only a vote that settled a family and no Name. The panel posts a blank Name for it.
+                'family_only_vote' => $agg['name'] === '',
             ];
         }
     }
@@ -1635,7 +1637,7 @@ function pr_view_product_rows(int $resource): array
         # A vote that settled only a family labels the row with the family string. That is not a
         # Name: the panel must not post it as one.
         $from_identity = !($pick !== null && $pick['region_index'] !== null) && $identity['model_name'] !== '';
-        $name_resolved = !$from_identity || ($identity['name_resolved'] ?? true);
+        $name_resolved = !($from_identity && ($identity['family_only_vote'] ?? false));
         # One Colorway on the resource applies only when there is one product. Two bags
         # (black+yellow vs coral) must not share one resource-level colour.
         $row_cw = '';

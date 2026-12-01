@@ -450,8 +450,12 @@ pr_check("unresolved vote: the row carries name_resolved and the panel posts a b
 pr_check("foreign Name removal uses the Name field and only a lone Name",
          str_contains($pr_ident_src, "pr_field_ref_by_name('modelkeyword');\n    if (\$name_field <= 0)")
          && str_contains($pr_ident_src, 'count($current) !== 1'));
+pr_check("name_resolved is false only for a family-only vote, never for a real Name the grammar lacks",
+         substr_count($pr_view_rows_src, "'family_only_vote'") === 2
+         && str_contains($pr_view_rows_src, "'family_only_vote' => \$agg['name'] === ''")
+         && str_contains($pr_view_rows_src, "!(\$from_identity && (\$identity['family_only_vote'] ?? false))"));
 pr_check("apply rejects a chosen sub-class with no matching Name",
-         str_contains($pr_apply_src, '"pr_apply" => "nomatch"')
+         str_contains($pr_apply_src, '$status = "nomatch"')
          && str_contains($pr_apply_src, 'getval("subclass", "")'));
 pr_check("backfill log keeps the pre-wrap cursor and names an empty slice",
          $pr_started !== false
