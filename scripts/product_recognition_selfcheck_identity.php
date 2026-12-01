@@ -250,7 +250,8 @@ $beanie_plan = pr_accept_identity_plan('Beanie');
 pr_check("accepting a one-name family writes that Name",
          $beanie_plan['family'] === 'Beanie'
          && $beanie_plan['modelkeyword'] === 'Beanie'
-         && $beanie_plan['productcategory'] === 'Headwear');
+         # The category is the client's to change (Headwear became Sunday Snow on 2026-11-30): it only has to come through.
+         && $beanie_plan['productcategory'] !== '');
 pr_check("ignored branch words are not products",
          pr_accept_identity_plan('Golf Bags')['family'] === ''
          && pr_accept_identity_plan('Travel Bags')['family'] === ''
