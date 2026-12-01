@@ -822,7 +822,7 @@ pr_check("wiring: every writing CLI mode creates the tables and checks the UNIQU
          substr_count($bag_match_src, 'pr_bag_prepare_tables();') === 3 && str_contains($bag_fn('pr_ensure_unique_key'), 'ADD UNIQUE KEY')
          && !str_contains($bag_fn('pr_ensure_unique_key'), 'DELETE')
          && str_contains($bag_fn('pr_bag_ensure_unique_keys'), 'pr_ensure_unique_key(')
-         && substr_count((string)file_get_contents(__DIR__ . '/product_recognition_cli.php'), 'pr_region_ensure_unique_key()') === 3
+         && substr_count((string)file_get_contents(__DIR__ . '/product_recognition_cli.php'), 'pr_region_ensure_unique_key()') === 2
          && str_contains((string)file_get_contents(__DIR__ . '/pr_pin_campaign.php'), 'pr_region_ensure_unique_key()')
          && str_contains($bag_fn('pr_bag_current_cutouts'), 'pr_bag_live_sql') && str_contains($bag_fn('pr_bag_load_competitors'), 'pr_bag_live_sql')
          && str_contains($bag_fn('pr_bag_load_cutout_page'), 'pr_bag_live_sql') && str_contains($bag_feat, 'pr_bag_live_sql'));
