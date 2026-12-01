@@ -98,6 +98,7 @@ $lang["product_recognition_subclass"] = "Sub-class";
 $lang["product_recognition_subclass2"] = "Sub-class 2";
 $lang["product_recognition_pick_family"] = "Choose family";
 $lang["product_recognition_pick_subclass"] = "Choose sub-class";
+$lang["product_recognition_base_model"] = "Base model";
 $lang["product_recognition_pick_subclass2"] = "Choose sub-class 2";
 $lang["product_recognition_pick_model"] = "Choose model";
 $lang["product_recognition_pick_colorway"] = "Choose colorway";

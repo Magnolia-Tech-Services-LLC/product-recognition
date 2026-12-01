@@ -561,7 +561,10 @@ function HookProduct_recognitionViewCustompanels()
         function facetSelect(form, name) {
             return document.querySelector('select[name="' + name + '"][form="' + form.id + '"]');
         }
-        function fillSelect(sel, blankLabel, values, keep) {
+        // Posted by the sub-class select to mean the family's base Name (a catalog row
+        // with no sub-class). The empty default stays family-only.
+        var BASE = '__base__';
+        function fillSelect(sel, blankLabel, values, keep, baseLabel) {
             if (!sel) {
                 return;
             }
@@ -571,6 +574,13 @@ function HookProduct_recognitionViewCustompanels()
             blank.textContent = blankLabel;
             sel.appendChild(blank);
             var seen = {};
+            if (baseLabel) {
+                var b = document.createElement('option');
+                b.value = BASE;
+                b.textContent = baseLabel;
+                sel.appendChild(b);
+                seen[BASE] = true;
+            }
             values.forEach(function (value) {
                 if (!value || seen[value]) {
                     return;
@@ -594,7 +604,8 @@ function HookProduct_recognitionViewCustompanels()
                 return;
             }
             var familyValue = family.value;
-            var subValue = sub ? sub.value : '';
+            var picked = sub ? sub.value : '';
+            var subValue = picked === BASE ? '' : picked;
             var sub2Value = sub2 ? sub2.value : '';
             var match = null;
             facetCatalog.forEach(function (row) {
@@ -606,7 +617,7 @@ function HookProduct_recognitionViewCustompanels()
                 }
                 match = row;
             });
-            if (subValue === '' && sub2Value === '') {
+            if (picked === '' && sub2Value === '') {
                 // Family-only: Name stays blank. Loma and Ryder are also base Names,
                 // so the family string must never post as Name (#5).
                 hidden.value = '';
@@ -625,7 +636,8 @@ function HookProduct_recognitionViewCustompanels()
             if (!family || !sub) {
                 return;
             }
-            var subs = onLoad && sub.value ? [sub.value] : [];
+            var subs = onLoad && sub.value && sub.value !== BASE ? [sub.value] : [];
+            var hasBase = false;
             var sub2s = onLoad && sub2 && sub2.value ? [sub2.value] : [];
             facetCatalog.forEach(function (row) {
                 if (row.family !== family.value) {
@@ -633,15 +645,18 @@ function HookProduct_recognitionViewCustompanels()
                 }
                 if (row.subclass) {
                     subs.push(row.subclass);
+                } else if (!row.subclass2) {
+                    hasBase = true;
                 }
-                if (!resetSub && sub.value !== '' && row.subclass !== sub.value) {
+                if (!resetSub && sub.value !== '' && row.subclass !== (sub.value === BASE ? '' : sub.value)) {
                     return;
                 }
                 if (row.subclass2) {
                     sub2s.push(row.subclass2);
                 }
             });
-            fillSelect(sub, <?php echo json_encode($lang['product_recognition_pick_subclass']); ?>, subs, resetSub ? '' : sub.value);
+            fillSelect(sub, <?php echo json_encode($lang['product_recognition_pick_subclass']); ?>, subs, resetSub ? '' : sub.value,
+                hasBase ? <?php echo json_encode($lang['product_recognition_base_model']); ?> : '');
             fillSelect(sub2, <?php echo json_encode($lang['product_recognition_pick_subclass2']); ?>, sub2s, resetSub ? '' : (sub2 ? sub2.value : ''));
             if (!onLoad) {
                 syncModel(form);
@@ -729,7 +744,7 @@ function HookProduct_recognitionViewCustompanels()
                     }
                     var dst = form.querySelector('[name="' + name + '"]');
                     if (src && dst) {
-                        dst.value = src.value;
+                        dst.value = src.value === BASE ? '' : src.value;
                     }
                 });
             });

@@ -416,7 +416,27 @@ pr_check("family-only apply: pr_apply_catalog_pick never binds the family string
 pr_check("family-only apply: the picker posts a blank model_text when only a family is chosen",
          $pr_sync_model !== false
          && !str_contains($pr_sync_body, 'hidden.value = familyValue')
-         && preg_match("/subValue === '' && sub2Value === ''\\) \\{[^}]*hidden\\.value = '';/s", $pr_sync_body) === 1);
+         && preg_match("/picked === '' && sub2Value === ''\\) \\{[^}]*hidden\\.value = '';/s", $pr_sync_body) === 1);
+# Base model option and stale-Name removal (#5 follow-up).
+$pr_fill_facets = strpos($pr_view_src, 'function fillFacets(');
+$pr_fill_body = $pr_fill_facets === false ? '' : substr($pr_view_src, $pr_fill_facets, 2600);
+$pr_ryder_rows = array_values(array_filter(pr_facet_catalog(), static fn($r) => $r['family'] === 'Ryder'));
+$pr_ryder_base = array_values(array_filter($pr_ryder_rows, static fn($r) => $r['subclass'] === '' && $r['subclass2'] === ''));
+pr_check("base model: a family with a base row offers it, and it posts that row's exact Name",
+         count($pr_ryder_base) === 1 && $pr_ryder_base[0]['name'] === 'Ryder'
+         && str_contains($pr_view_src, "var BASE = '__base__'")
+         && str_contains($pr_sync_body, 'picked === BASE')
+         && str_contains($pr_fill_body, 'hasBase')
+         && str_contains((string)file_get_contents(dirname(__DIR__) . '/languages/en.php'), 'product_recognition_base_model"] = "Base model"'));
+pr_check("stale Name: a Name outside the chosen family is foreign, one inside is kept, unknown is kept",
+         pr_name_belongs_to_family('Loma S-Class', 'Ryder') === false
+         && pr_name_belongs_to_family('Ryder 14 S-Class', 'Ryder') === true
+         && pr_name_belongs_to_family('Ryder', 'Loma') === false
+         && pr_name_belongs_to_family('Not A Real Product', 'Ryder') === null);
+$pr_ident_src = (string)file_get_contents(dirname(__DIR__) . '/include/product_recognition_identity.php');
+pr_check("stale Name: removal runs only in replace mode and is logged",
+         str_contains($pr_ident_src, "\$mode === 'replace' ? pr_remove_foreign_names(")
+         && str_contains($pr_ident_src, 'family-only apply %s removed Name %s'));
 pr_check("backfill log keeps the pre-wrap cursor and names an empty slice",
          $pr_started !== false
          && $pr_wrap !== false

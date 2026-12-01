@@ -1227,9 +1227,53 @@ function pr_family_only_label(string $model_text, string $family): string
 }
 
 /**
+ * Whether a Name belongs to a Family per the identity grammar. Pure. Null when the
+ * grammar does not know the Name (it can neither agree nor disagree with the Family).
+ */
+function pr_name_belongs_to_family(string $name, string $family): ?bool
+{
+    $identity = pr_identity_for_reference_label(trim($name));
+    if ($identity === null) {
+        return null;
+    }
+    return pr_fold_label((string)$identity['family']) === pr_fold_label($family);
+}
+
+/**
+ * Drop current Name leaves that the grammar places outside $family. Logged.
+ */
+function pr_remove_foreign_names(int $resource, string $family): int
+{
+    $name_field = pr_product_field();
+    $drop = [];
+    $names = [];
+    foreach (pr_resource_field_nodes($resource, $name_field) as $node) {
+        $name = (string)ps_value("SELECT name AS value FROM node WHERE ref = ?", ["i", $node], '');
+        if (pr_name_belongs_to_family($name, $family) === false) {
+            $drop[] = $node;
+            $names[] = $name;
+        }
+    }
+    if ($drop === []) {
+        return 0;
+    }
+    delete_resource_nodes($resource, $drop, false);
+    resource_log(
+        $resource,
+        LOG_CODE_EDITED,
+        $name_field,
+        sprintf("Product recognition: family-only apply %s removed Name %s", $family, implode(', ', $names))
+    );
+    return count($drop);
+}
+
+/**
  * Write only the Family field for a family-only Apply. Never touches Name or any
  * other identity field. Same modes as pr_write_accept_identity: replace on a
- * single-product frame, add on a multi-bag photo.
+ * single-product frame, add on a multi-bag photo. In replace mode a current Name the
+ * grammar places in a different Family is removed (logged) so Family and Name never
+ * disagree; a Name of the chosen Family, or one the grammar does not know, stays.
+ * Add mode never touches Names.
  *
  * @return 'wrote'|'kept'|'skipped'
  */
@@ -1249,6 +1293,7 @@ function pr_write_family_only(int $resource, string $family, string $mode = 'rep
     if ($node <= 0) {
         return 'skipped';
     }
+    $removed_names = $mode === 'replace' ? pr_remove_foreign_names($resource, $family) : 0;
     if ($action === 'add' && in_array($node, $existing, true)) {
         return 'kept';
     }
@@ -1258,7 +1303,7 @@ function pr_write_family_only(int $resource, string $family, string $mode = 'rep
             delete_resource_nodes($resource, $remove, false);
         }
         if (in_array($node, $existing, true)) {
-            return $remove !== [] ? 'wrote' : 'kept';
+            return ($remove !== [] || $removed_names > 0) ? 'wrote' : 'kept';
         }
     }
     add_resource_nodes($resource, [$node], false, false);
