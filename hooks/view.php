@@ -576,7 +576,7 @@ function HookProduct_recognitionViewCustompanels()
                             <?php if ($fix_live && empty($row['fallback']) && isset($fix_boxes[(int)$row['region']])) {
                                 $del_r = (int)$row['region'];
                                 $del_do = !empty($fix_added[$del_r]) ? 'delete' : 'bad'; ?>
-                            <form class="pr-row-delete-form" onsubmit="return false;" style="display:inline;" data-do="<?php echo escape($del_do); ?>">
+                            <form class="pr-row-delete-form" onsubmit="return false;" style="display:inline;" data-region="<?php echo $del_r; ?>" data-do="<?php echo escape($del_do); ?>">
                                 <?php generateFormToken('pr_cutout_edit'); ?>
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
                                 <input type="hidden" name="region" value="<?php echo $del_r; ?>" />
@@ -657,7 +657,7 @@ function HookProduct_recognitionViewCustompanels()
                             <?php if ($fix_live && empty($row['fallback']) && isset($fix_boxes[(int)$row['region']])) {
                                 $del_r = (int)$row['region'];
                                 $del_do = !empty($fix_added[$del_r]) ? 'delete' : 'bad'; ?>
-                            <form class="pr-row-delete-form" onsubmit="return false;" style="display:inline;" data-do="<?php echo escape($del_do); ?>">
+                            <form class="pr-row-delete-form" onsubmit="return false;" style="display:inline;" data-region="<?php echo $del_r; ?>" data-do="<?php echo escape($del_do); ?>">
                                 <?php generateFormToken('pr_cutout_edit'); ?>
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
                                 <input type="hidden" name="region" value="<?php echo $del_r; ?>" />
@@ -1208,7 +1208,7 @@ function HookProduct_recognitionViewCustompanels()
                         cutBox = r.bbox;
                         form.querySelector('[name=bbox]').value = JSON.stringify(r.bbox);
                         // The seed form of this cutout posts the box it was drawn with: keep it on the new box.
-                        panel.querySelectorAll('.pr-bag-ui[data-region="' + region + '"] form.pr-bag-tag input[name=bbox]').forEach(function (el) {
+                        panel.querySelectorAll('.pr-bag-ui[data-region="' + region + '"] form.pr-bag-tag input[name=bbox], form.pr-row-delete-form[data-region="' + region + '"] input[name=bbox]').forEach(function (el) {
                             el.value = JSON.stringify(r.bbox);
                         });
                         say(T.saved);
