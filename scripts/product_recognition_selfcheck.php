@@ -980,6 +980,7 @@ require __DIR__ . '/product_recognition_selfcheck_identity.php';
 require __DIR__ . '/product_recognition_selfcheck_colorway.php';
 require __DIR__ . '/product_recognition_selfcheck_bag_match.php';
 require __DIR__ . '/product_recognition_selfcheck_regions_read.php';
+require __DIR__ . '/product_recognition_selfcheck_studio_trim.php';
 require __DIR__ . '/product_recognition_selfcheck_backfill.php';
 require __DIR__ . '/product_recognition_selfcheck_sheet_catalog.php';
 require __DIR__ . '/product_recognition_selfcheck_regions_backfill.php';
