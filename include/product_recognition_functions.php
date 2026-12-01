@@ -8,6 +8,7 @@
 
 include_once dirname(__FILE__) . '/product_recognition_identity.php';
 include_once dirname(__FILE__) . '/product_recognition_backfill.php';
+include_once dirname(__FILE__) . '/product_recognition_certain_queue.php';
 
 /**
  * True when the active product field exists (leftover nodes, else Name).
@@ -1513,30 +1514,23 @@ function pr_act_as_super_admin(): int
 /**
  * Accept open review rows the page shows as 100% confidence.
  * A never-auto-apply name stays queued at 100%. Below 100% is not in this set.
+ * Any row skipped as non-leaf, denied edit access, failed, or unable to act as Super Admin
+ * stays open and visible in Product suggestions, and the failure is counted and logged (#6).
  * The write is the Accept button.
  *
- * @return array{accepted:int,tagged:int,kept:int,skipped_never:int,denied:int,other:int,user:int}
+ * @return array{accepted:int,tagged:int,kept:int,gone:int,skipped_never:int,skipped_non_leaf:int,no_super_admin:int,denied:int,failed:int,other:int,user:int}
  */
 function pr_accept_certain_open_suggestions(bool $dry_run = false): array
 {
-    $stats = [
-        'accepted' => 0,
-        'tagged' => 0,
-        'kept' => 0,
-        'skipped_never' => 0,
-        'denied' => 0,
-        'other' => 0,
-        'user' => 0,
-    ];
     $field = pr_product_field();
     if ($field <= 0) {
-        return $stats;
+        return pr_certain_empty_stats();
     }
     # Same hold as classify. A displayed 100% must not tag while tree refs remain.
     # A person accepting still goes through pr_accept_suggestion, which uses
     # pr_is_leaf_model and is not blocked here.
     if (pr_pending_tree_field() > 0) {
-        return $stats;
+        return pr_certain_empty_stats();
     }
     $rows = ps_query(
         "SELECT s.ref, s.model_node, s.confidence
@@ -1552,52 +1546,21 @@ function pr_accept_certain_open_suggestions(bool $dry_run = false): array
           ORDER BY s.resource, s.rank_order",
         array("i", $field)
     );
-    $never_nodes = pr_nodes_withheld_from_auto_apply();
-    $todo = [];
-    foreach ($rows as $row) {
-        if (!pr_confidence_displays_as_100((float)$row['confidence'])) {
-            continue;
+    $stats = pr_certain_run(
+        $rows,
+        'pr_is_leaf_model',
+        pr_nodes_withheld_from_auto_apply(),
+        $dry_run,
+        'pr_act_as_super_admin',
+        'pr_accept_suggestion',
+        static function (int $done): void {
+            if (PHP_SAPI === 'cli' && $done % 200 === 0) {
+                fwrite(STDERR, "certain processed $done\n");
+            }
         }
-        if (!pr_is_leaf_model((int)$row['model_node'])) {
-            continue;
-        }
-        if (isset($never_nodes[(int)$row['model_node']])) {
-            $stats['skipped_never']++;
-            continue;
-        }
-        $todo[] = (int)$row['ref'];
-    }
-    if ($dry_run) {
-        $stats['accepted'] = count($todo);
-        return $stats;
-    }
-    if ($todo === []) {
-        return $stats;
-    }
-    $user = pr_act_as_super_admin();
-    $stats['user'] = $user;
-    if ($user <= 0) {
-        $stats['other'] = count($todo);
-        return $stats;
-    }
-    $done = 0;
-    foreach ($todo as $suggestion) {
-        $status = pr_accept_suggestion($suggestion, $user);
-        if ($status === 'accepted') {
-            $stats['accepted']++;
-        } elseif ($status === 'tagged') {
-            $stats['tagged']++;
-        } elseif ($status === 'keep') {
-            $stats['kept']++;
-        } elseif ($status === 'denied') {
-            $stats['denied']++;
-        } else {
-            $stats['other']++;
-        }
-        $done++;
-        if (PHP_SAPI === 'cli' && $done % 200 === 0) {
-            fwrite(STDERR, "certain processed $done\n");
-        }
+    );
+    if (!$dry_run) {
+        pr_report_certain_failures($stats);
     }
     return $stats;
 }
@@ -1673,7 +1636,10 @@ function pr_classify(int $limit, bool $dry_run = false): array
               'no_candidates' => 0, 'auto_applied' => 0, 'skipped_rejected' => 0,
               'resumed_from' => $resumed_from, 'last' => $resumed_from,
               'certain_accepted' => $certain['accepted'] + $certain['tagged'],
-              'certain_skipped_never' => $certain['skipped_never']];
+              'certain_skipped_never' => $certain['skipped_never'],
+              'certain_failed' => pr_certain_failed_count($certain),
+              'certain_denied' => $certain['denied'],
+              'certain_no_super_admin' => $certain['no_super_admin']];
 
     foreach ($candidates as $row) {
         $resource = (int)$row['resource'];
@@ -2199,9 +2165,10 @@ function pr_is_leaf_model(int $node): bool
  * queue is not stuck on the lowest resource IDs. The confidence floor is applied in
  * the page so a resource with only junk suggestions still gets a picker.
  *
- * A displayed 100% that will be applied does not belong in Product suggestions.
- * A 100% never-auto-apply name will not be applied, so that resource stays visible.
- * While leftover tree references remain, nothing is applied, so every row stays visible.
+ * A displayed 100% row leaves Product suggestions only once it is actually accepted
+ * (state='accepted' and the resource carries the product tag). Until then — including
+ * when certain-accept skips it, is denied edit access, fails, or finds no Super Admin
+ * user — it stays open and visible in review (#6).
  *
  * Suggestions can outlive an external tag. Showing those rows would invite an accept that
  * dual-tags the asset; the product-node check hides them. A past accepted row does not
@@ -2215,36 +2182,13 @@ function pr_open_suggestions(int $limit = 100): array
         return [];
     }
     $fetch = $limit * 2;
-    $certain_sql = '';
-    if (pr_pending_tree_field() <= 0) {
-        # 0.995 rounds to 100% on the review page. 0.994 rounds to 99%.
-        # Hide the resource when a 100% row will actually be applied. A
-        # never-auto-apply node at 100% stays visible so a person can Reject.
-        $visible_certain = pr_nodes_withheld_from_auto_apply();
-        $except_sql = '';
-        if ($visible_certain !== []) {
-            $except_sql = ' AND certain.model_node NOT IN ('
-                . implode(',', array_map('intval', array_keys($visible_certain))) . ')';
-        }
-        $certain_sql = " AND NOT EXISTS (
-                  SELECT 1 FROM product_suggestion certain
-                   WHERE certain.resource = s.resource
-                     AND certain.state = 'open'
-                     AND certain.region_index IS NULL
-                     AND certain.confidence >= 0.995
-                     {$except_sql})";
-    }
+    $where = pr_open_suggestions_where_sql();
     $resource_rows = ps_query(
         "SELECT s.resource
            FROM product_suggestion s
            JOIN resource r ON r.ref = s.resource AND r.archive = 0
            JOIN node n ON n.ref = s.model_node
-          WHERE s.state = 'open'
-            AND (s.region_index IS NOT NULL OR NOT EXISTS (
-                  SELECT 1 FROM resource_node rn
-                    JOIN node mn ON mn.ref = rn.node AND mn.resource_type_field = ?
-                   WHERE rn.resource = s.resource))
-            {$certain_sql}
+          WHERE {$where}
           GROUP BY s.resource
           ORDER BY MAX(s.confidence) DESC, s.resource
           LIMIT ?",
@@ -2272,11 +2216,7 @@ function pr_open_suggestions(int $limit = 100): array
                 s.top_reference, s.rank_order, s.region_index, n.name AS model_name
            FROM product_suggestion s
            JOIN node n ON n.ref = s.model_node
-          WHERE s.state = 'open' AND s.resource IN ($in)
-            AND (s.region_index IS NOT NULL OR NOT EXISTS (
-                  SELECT 1 FROM resource_node rn
-                    JOIN node mn ON mn.ref = rn.node AND mn.resource_type_field = ?
-                   WHERE rn.resource = s.resource))
+          WHERE {$where} AND s.resource IN ($in)
           ORDER BY FIELD(s.resource, $in), s.region_index IS NULL DESC, s.region_index, s.rank_order",
         array("i", $product_recognition_field)
     );

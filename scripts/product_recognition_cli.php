@@ -423,6 +423,7 @@ switch ($mode) {
                $GLOBALS['product_recognition_auto_apply'] ? '' : '  (auto-apply is OFF)');
         printf("  certain accepted     %d\n", $stats['certain_accepted']);
         printf("  certain left queued  %d\n", $stats['certain_skipped_never']);
+        printf("  certain failed       %d\n", $stats['certain_failed']);
         printf("  nothing similar       %d\n", $stats['skipped_low_similarity']);
         printf("  no candidates         %d\n", $stats['no_candidates']);
         printf("  candidate re-rejected %d\n", $stats['skipped_rejected']);
@@ -844,9 +845,11 @@ switch ($mode) {
                $result['references']['removed']);
         echo 'backfill     ' . pr_format_backfill_summary($result['backfill']) . "\n";
         printf("calibration  %d model(s)\n", count($result['calibration']));
-        printf("classify     suggested %d, auto-applied %d, certain %d\n",
+        $certain_failed = (int)($result['classification']['certain_failed'] ?? 0);
+        printf("classify     suggested %d, auto-applied %d, certain %d%s\n",
                $result['classification']['suggested'], $result['classification']['auto_applied'],
-               $result['classification']['certain_accepted']);
+               $result['classification']['certain_accepted'],
+               $certain_failed > 0 ? sprintf(', certain failed %d', $certain_failed) : '');
         $regions = $result['regions'] ?? [];
         if (!empty($regions['error'])) {
             printf("regions      %s\n", $regions['error']);
@@ -919,8 +922,12 @@ switch ($mode) {
         printf("certain accepted        %d\n", $stats['accepted']);
         printf("  tagged without pin    %d\n", $stats['tagged']);
         printf("  already tagged        %d\n", $stats['kept']);
+        printf("  already decided       %d\n", $stats['gone']);
         printf("  left queued           %d\n", $stats['skipped_never']);
+        printf("  skipped non-leaf      %d\n", $stats['skipped_non_leaf']);
+        printf("  no Super Admin        %d\n", $stats['no_super_admin']);
         printf("  denied                %d\n", $stats['denied']);
+        printf("  failed                %d\n", $stats['failed']);
         printf("  other                 %d\n", $stats['other']);
         if ($dry_run) {
             echo "\nDRY RUN - nothing written.\n";

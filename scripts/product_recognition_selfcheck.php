@@ -985,6 +985,7 @@ require __DIR__ . '/product_recognition_selfcheck_backfill.php';
 require __DIR__ . '/product_recognition_selfcheck_sheet_catalog.php';
 require __DIR__ . '/product_recognition_selfcheck_sheet_credentials.php';
 require __DIR__ . '/product_recognition_selfcheck_regions_backfill.php';
+require __DIR__ . '/product_recognition_selfcheck_certain_queue.php';
 
 # --- no live row points at a deleted product node -----------------------------------------
 # The failure this guards is silent by construction: pr_open_suggestions() INNER JOINs `node`,
