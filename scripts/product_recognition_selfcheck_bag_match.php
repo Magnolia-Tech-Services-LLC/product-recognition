@@ -1068,7 +1068,7 @@ pr_check("wiring: the bags tab loads the leaf lists and access once, leaves pr_o
          && str_contains($bag_src('pages/review.php'), "review_params['bagpage']") && str_contains($bag_match_src, 'name="bagpage"'));
 pr_check("wiring: the panel hides the seed form and buttons on a photo that is not live, and a multi-cutout photo's seed form does not use the photo-level colorway",
          str_contains($bag_src('hooks/view.php'), '$bag_live = $bag_cuts !== null') && str_contains($bag_src('hooks/view.php'), "empty(\$row['fallback']) && \$bag_live")
-         && preg_match('/\$region_count > 1 && \$bag_live.*?pr_picker_preselect\(\(string\)\$row\[.model_name.\], \(string\)\$row\[.colorway.\], \$catalog\)/s', $bag_src('hooks/view.php')) === 1
+         && preg_match('/\$region_count > 1 && \$bag_live.*?pr_picker_preselect\(\$row_model_text, \(string\)\$row\[.colorway.\], \$catalog\)/s', $bag_src('hooks/view.php')) === 1
          && preg_match('/name="model_text"\s+id="<\?php echo escape\(\$picker_id\); \?>-bag-model"\s+<\?php echo \$region_count > 1.*?\?>\s+value="<\?php echo escape\(\$bag_pre\[/s', $bag_src('hooks/view.php')) === 1);
 
 # --- forms: the AJAX post never sends the clicked button -----------------------------------
