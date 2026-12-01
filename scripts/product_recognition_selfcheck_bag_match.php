@@ -1064,7 +1064,7 @@ pr_check("wiring: the match pass closes open rows whose seed is gone or ignored 
          && str_contains($bag_fn('pr_bag_pre_write'), 'pr_bag_seed_reason_now(') && str_contains($bag_fn('pr_bag_load_seeds'), 'pr_bag_seed_reason('));
 pr_check("wiring: the bags tab loads the leaf lists and access once, leaves pr_open_suggestions out, and keeps the page through Accept and Reject",
          str_contains($bag_fn('pr_bag_open_matches'), '$product_leaves = pr_leaf_models()') && str_contains($bag_fn('pr_bag_open_matches'), '$access[$res] ??=')
-         && str_contains($bag_src('pages/review.php'), "\$tab === 'bags' ? [] : pr_open_suggestions(100)")
+         && str_contains($bag_src('pages/review.php'), "\$tab === 'bags' ? [] : pr_open_suggestions(100, \$band_min, \$band_max)")
          && str_contains($bag_src('pages/review.php'), "review_params['bagpage']") && str_contains($bag_match_src, 'name="bagpage"'));
 pr_check("wiring: the panel hides the seed form and buttons on a photo that is not live, and a multi-cutout photo's seed form does not use the photo-level colorway",
          str_contains($bag_src('hooks/view.php'), '$bag_live = $bag_cuts !== null') && str_contains($bag_src('hooks/view.php'), "empty(\$row['fallback']) && \$bag_live")

@@ -2,6 +2,12 @@
 $lang["product_recognition"] = "Product Recognition";
 $lang["product_recognition_review"] = "Product suggestions";
 $lang["product_recognition_review_tooltip"] = "Review product and bag match suggestions";
+$lang["product_recognition_band_label"] = "Confidence band";
+$lang["product_recognition_band_all"] = "All";
+$lang["product_recognition_band_lt50"] = "Under 50%";
+$lang["product_recognition_band_50_80"] = "50% - 80%";
+$lang["product_recognition_band_80_99"] = "80% - 99%";
+$lang["product_recognition_band_100"] = "100%";
 $lang["product_recognition_accept_perm"] = "Accept product suggestions (writes a product tag and creates a reference)";
 $lang["product_recognition_setup"] = "Product Recognition setup";
 $lang["product_recognition_setup_intro"] = "The sidecar looks at pixels and suggests a product Name. A suggestion that shows 100% confidence is tagged without a click and is left off Product suggestions, except a never-auto-apply name. Those twelve stay in Product suggestions at every confidence. Everything else below 100% waits for Accept.";
