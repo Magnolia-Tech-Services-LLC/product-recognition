@@ -116,6 +116,11 @@ by the plugin's CLI writing modes with `CREATE TABLE IF NOT EXISTS` statements t
 never runs ResourceSpace's structure check. The service reads a cutout's features by index, so
 the plugin sends only cutouts whose stored file checksum and box still match the photo (IoU >= 0.9).
 
+`--seed-bag-tags-from-metadata [--per-pair=N] [--dry-run]` seeds bags from photos whose Name and Colorway
+tags are unambiguous (one of each, one current cutout), at most N per Name+Colorway pair (default 10), studio
+shots first. Rows go through the `--import-bag-tags` path with `user = -1`; `--unseed-metadata-bag-tags`
+deletes exactly those rows. A person's seeds have `user > 0` and are never touched.
+
 Tests, no model and no database needed (numpy and Pillow; the endpoint test also needs torch,
 fastapi and httpx, and skips without them):
 

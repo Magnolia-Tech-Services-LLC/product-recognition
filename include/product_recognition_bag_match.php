@@ -1169,9 +1169,10 @@ function pr_bag_auto_written(array $resources): array
  * A row is taken only if its file and cutout are still what the person saw.
  *
  * @param list<array<string,mixed>> $rows
+ * @param bool $metadata_seed rows may carry user PR_BAG_METADATA_SEED_USER (only --seed-bag-tags-from-metadata passes true)
  * @return array{accepted:int,rejected:list<array{row:int,resource:int,reason:string}>}
  */
-function pr_bag_import_tags(array $rows, bool $dry_run = false): array
+function pr_bag_import_tags(array $rows, bool $dry_run = false, bool $metadata_seed = false): array
 {
     $stats = ['accepted' => 0, 'rejected' => []];
     pr_bag_arm_exceptions();
@@ -1193,7 +1194,7 @@ function pr_bag_import_tags(array $rows, bool $dry_run = false): array
             $stats['rejected'][] = ['row' => (int)$at, 'resource' => 0, 'reason' => 'not_object'];
             continue;
         }
-        $shape = pr_bag_import_row_shape($row);
+        $shape = pr_bag_import_row_shape($row, $metadata_seed);
         if ($shape !== '') {
             $stats['rejected'][] = ['row' => (int)$at, 'resource' => is_scalar($row['resource'] ?? null) ? (int)$row['resource'] : 0, 'reason' => $shape];
             continue;
@@ -1203,7 +1204,7 @@ function pr_bag_import_tags(array $rows, bool $dry_run = false): array
         $bind = pr_product_field_is_flat() ? pr_reference_label($name) : $name;
         $name_node = $name === '' ? null : pr_bind_catalog_model($bind, $leaves);
         $colorway_node = pr_bind_catalog_colorway(trim($row['colorway']), $colorways);
-        $check = pr_bag_import_check($row, $current[$resource] ?? null, $name_node, $colorway_node);
+        $check = pr_bag_import_check($row, $current[$resource] ?? null, $name_node, $colorway_node, $metadata_seed);
         if (!$check['ok']) {
             $stats['rejected'][] = ['row' => (int)$at, 'resource' => $resource, 'reason' => $check['reason']];
             continue;

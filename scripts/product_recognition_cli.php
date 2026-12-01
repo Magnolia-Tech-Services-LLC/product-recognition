@@ -35,6 +35,9 @@
  * A row is taken only if its file checksum and cutout box (overlap >= 0.9)
  * still match, both labels exist, and it has a product.
  *
+ * --seed-bag-tags-from-metadata writes its seeds through the same import as --import-bag-tags, with user -1
+ * (PR_BAG_METADATA_SEED_USER), so a person's seeds (user > 0) are never touched by --unseed-metadata-bag-tags.
+ *
  * --undo-bag-matches (#37) takes back what the nightly pass wrote unattended (product_recognition_bag_auto_apply):
  * a whole run (the id --bag-match prints and each resource log note carries), one match, or every automatic
  * match on one photo. Exactly one selector. A person's accepted match is never undone.
@@ -736,6 +739,58 @@ switch ($mode) {
         }
         break;
 
+    case '--seed-bag-tags-from-metadata':
+        $per_pair = PR_METADATA_SEED_PER_PAIR;
+        foreach (array_slice($modes, 1) as $m) {
+            if ($m !== '--dry-run' && strpos($m, '--per-pair=') !== 0) {
+                fwrite(STDERR, "Unknown argument for --seed-bag-tags-from-metadata: $m (use --per-pair=N and --dry-run)\n");
+                exit(1);
+            }
+            if (strpos($m, '--per-pair=') === 0) {
+                if (!preg_match('/^--per-pair=([1-9]\d*)$/', $m, $pm)) {
+                    fwrite(STDERR, "Invalid --per-pair: use --per-pair=N (a positive integer)\n");
+                    exit(1);
+                }
+                $per_pair = (int)$pm[1];
+            }
+        }
+        $stats = $pr_cli_run(fn() => pr_metadata_seed_run($per_pair, $dry_run));
+        if ($stats === null) {
+            exit(0);
+        }
+        if (!empty($stats['disabled_reason'])) {
+            fwrite(STDERR, 'product_recognition: ' . pr_bag_disabled_text($stats['disabled_reason']) . "; nothing to do.\n");
+            exit(1);
+        }
+        if (!empty($stats['error'])) {
+            fwrite(STDERR, "product_recognition: {$stats['error']}\n");
+            exit(1);
+        }
+        echo implode("\n", pr_metadata_seed_report($stats, $per_pair, $dry_run)) . "\n";
+        if (!$dry_run) {
+            printf("Written %d, rejected %d\n", $stats['accepted'], count($stats['rejected']));
+            foreach ($stats['rejected'] as $r) {
+                printf("  resource %d: %s\n", $r['resource'], $r['reason']);
+            }
+        } else {
+            echo "\nDRY RUN - nothing written.\n";
+        }
+        break;
+
+    case '--unseed-metadata-bag-tags':
+        $stats = $pr_cli_run(fn() => pr_metadata_seed_unseed($dry_run));
+        if ($stats === null) {
+            exit(0);
+        }
+        printf("Metadata seeds found %d, deleted %d\n", $stats['found'], $stats['deleted']);
+        if ($stats['applied_matches'] > 0) {
+            printf("%d applied match(es) were found from these seeds; their tags stay on the photos (--undo-bag-matches takes back the nightly pass's)\n", $stats['applied_matches']);
+        }
+        if ($dry_run) {
+            echo "\nDRY RUN - nothing written.\n";
+        }
+        break;
+
     case '--bag-match':
         $stats = $pr_cli_run(fn() => pr_bag_run_match($dry_run));
         if ($stats === null) {
@@ -879,7 +934,7 @@ switch ($mode) {
 
     case '--help':
     case '-h':
-        fwrite(STDOUT, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--regions-backfill|--regions-recut-studio|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report|--undo-bag-matches [--values-file=FILE] [--dry-run]\n");
+        fwrite(STDOUT, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--regions-backfill|--regions-recut-studio|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--seed-bag-tags-from-metadata [--per-pair=N]|--unseed-metadata-bag-tags|--bag-match|--bag-match-report|--undo-bag-matches [--values-file=FILE] [--dry-run]\n");
         break;
 
     case '--sheet':
@@ -941,6 +996,6 @@ switch ($mode) {
 
     default:
         fwrite(STDERR, "Unknown mode: $mode\n");
-        fwrite(STDERR, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--regions-backfill|--regions-recut-studio|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report|--undo-bag-matches [--values-file=FILE] [--dry-run]\n");
+        fwrite(STDERR, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--regions-backfill|--regions-recut-studio|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--seed-bag-tags-from-metadata [--per-pair=N]|--unseed-metadata-bag-tags|--bag-match|--bag-match-report|--undo-bag-matches [--values-file=FILE] [--dry-run]\n");
         exit(1);
 }
