@@ -373,7 +373,8 @@ pr_check("CLI does not tell you to configure a product field that setup no longe
 $pr_lang_now = (string)file_get_contents(dirname(__DIR__) . '/languages/en.php');
 pr_check("setup copy matches the sheet credential and the fixed never-list",
          str_contains($pr_lang_now, 'Master Product List')
-         && str_contains($pr_lang_now, 'only when a service-account JSON file is configured')
+         && str_contains($pr_lang_now, 'only when PR_GOOGLE_SA_JSON is set')
+         && !str_contains($pr_lang_now, 'google-sheets.json')
          && str_contains($pr_lang_now, 'The code default is product.')
          && str_contains($pr_lang_now, 'Twelve names are fixed in code.'));
 pr_check("nightly comments include the sheet and the studio seed",
