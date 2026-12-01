@@ -2110,13 +2110,16 @@ function pr_bag_photo_leaves(int $resource): array
  *
  * Each photo is undone as a set, inside one transaction that starts with the photo's lock (the one Accept
  * takes): pr_bag_undo_plan decides. A node is removed only when it is on the photo, no live (auto or
- * accepted) match or seed on the photo still relies on it, no Product suggestion a person accepted after the
- * write names it, and no leaf that stays sits under it. What had to
+ * accepted) match or seed on the photo still relies on it, no Product suggestion a person accepted on the photo
+ * (at any time) names it, and no leaf that stays sits under it. What had to
  * stay is kept on the undone row (kept_written) and checked again by the next undo on the photo, so undoing
  * matches one at a time orphans nothing. The match becomes 'undone', which also keeps it from being suggested
  * or written again. Removals go through delete_resource_nodes and are written to the resource log.
  *
  * Half-applied automatic writes (no decision time) are not undone here: --bag-match lists them for a person.
+ *
+ * Known limit: a tag a person adds again by hand after the automatic write (including re-saving the field in the
+ * edit form) cannot be told apart from the one the pass wrote, and undo removes it.
  *
  * @return array{matches:int,photos:int,nodes_removed:int,already_gone:int,kept:int,half_applied:list<int>,disabled_reason?:string}
  */
@@ -2171,11 +2174,9 @@ function pr_bag_undo_matches(bool $dry_run = false, ?string $run = null, ?int $m
             $rows = ps_query("SELECT * FROM product_bag_match WHERE resource = ? AND state = 'applied'$lock", ['i', $res]);
             $undoing = [];
             $live = [];
-            $since = null;
             foreach ($rows as $r) {
                 if (in_array((int)$r['ref'], $refs, true) && $r['decided_at'] !== null && (int)$r['decided_by'] === 0 && (string)$r['auto_run'] !== '') {
                     $undoing[(int)$r['ref']] = array_merge(pr_bag_csv_ids((string)$r['name_written']), pr_bag_csv_ids((string)$r['colorway_written']));
-                    $since = $since === null ? (string)$r['decided_at'] : min($since, (string)$r['decided_at']);
                 } else {
                     $live[] = $r;
                 }
@@ -2191,18 +2192,17 @@ function pr_bag_undo_matches(bool $dry_run = false, ?string $run = null, ?int $m
                               ['i', $res]) as $r) {
                 $owed[(int)$r['ref']] = pr_bag_csv_ids((string)$r['kept_written']);
             }
-            # What stays relies on: every live applied match (a person's or the pass's), and a person's seeds here.
-            $protect = pr_bag_relied_on($live, 'pr_nodes_to_apply', 'pr_model_nodes_with_ancestors');
+            # What stays relies on: every live applied match (a person's or the pass's), a person's seeds here, and every
+            # Product a person accepted from the classify suggestions on the photo, whenever (that Accept adds nothing when
+            # the node is already there, and an earlier undo overwrote the time its kept nodes were written).
             $checksum = (string)(pr_bag_current_cutouts([$res])[$res]['file_checksum'] ?? '');
-            foreach (ps_query('SELECT name_node, colorway_node FROM product_bag_tag WHERE resource = ? AND file_checksum = ?', ['i', $res, 's', $checksum]) as $tag) {
-                $protect = array_merge($protect, pr_nodes_to_apply((int)$tag['name_node']), pr_model_nodes_with_ancestors((int)$tag['colorway_node']));
-            }
-            # A person who accepted the same Product from the classify suggestions after the pass wrote it (that
-            # Accept adds nothing when the node is already there) relies on it too.
-            foreach (ps_query("SELECT model_node FROM product_suggestion WHERE resource = ? AND state = 'accepted' AND decided_at >= ?",
-                              ['i', $res, 's', (string)$since]) as $sugg) {
-                $protect = array_merge($protect, pr_nodes_to_apply((int)$sugg['model_node']));
-            }
+            $protect = pr_bag_undo_protect(
+                $live,
+                ps_query('SELECT name_node, colorway_node FROM product_bag_tag WHERE resource = ? AND file_checksum = ?', ['i', $res, 's', $checksum]),
+                array_map(static fn(array $r): int => (int)$r['model_node'],
+                          ps_query("SELECT model_node FROM product_suggestion WHERE resource = ? AND state = 'accepted'", ['i', $res])),
+                'pr_nodes_to_apply', 'pr_model_nodes_with_ancestors'
+            );
             $candidates = array_merge([], ...array_values($undoing), ...array_values($owed));
             $plan = pr_bag_undo_plan($undoing, $owed, $candidates === [] ? [] : pr_bag_nodes_on_photo($res, $candidates), $protect,
                                      pr_bag_photo_leaves($res), 'pr_model_nodes_with_ancestors');

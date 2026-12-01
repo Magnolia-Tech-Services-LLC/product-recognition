@@ -317,6 +317,18 @@ pr_check("undo: a tag a person put back by hand after an undo is never a candida
 $bag_gone = pr_bag_undo_plan([1 => [20, 21]], [], [20], [], [], $bag_anc);
 pr_check("undo: a written node already off the photo is counted gone, and kept lists only hold what is still there",
          $bag_gone['already_gone'] === [21] && $bag_gone['remove'] === [20] && $bag_gone['kept'] === [1 => []]);
+# Auto A writes P (11 under 10) at t1; a person accepts the classify suggestion for P at t2 (adds nothing); auto B
+# also stands on P at t3. Undo A keeps P for B; then undo B must still keep P for the person's acceptance.
+$bag_PA = ['name_node' => 11, 'colorway_node' => 21, 'name_written' => '10,11', 'colorway_written' => ''];
+$bag_PB = ['name_node' => 11, 'colorway_node' => 21, 'name_written' => '', 'colorway_written' => ''];
+$bag_ua = pr_bag_undo_plan([1 => [10, 11]], [], [10, 11], pr_bag_undo_protect([$bag_PB], [], [11], $bag_anc, $bag_anc), [11, 21], $bag_anc);
+$bag_ub = pr_bag_undo_plan([2 => []], [1 => $bag_ua['kept'][1]], [10, 11], pr_bag_undo_protect([], [], [11], $bag_anc, $bag_anc), [11, 21], $bag_anc);
+pr_check("undo: a Product a person accepted from classify (whenever) survives undoing A, then B, though B's undo time is later",
+         $bag_ua['remove'] === [] && $bag_ua['kept'] === [1 => [10, 11]]
+         && $bag_ub['remove'] === [] && $bag_ub['kept'][1] === [10, 11]
+         && pr_bag_undo_plan([2 => []], [1 => [10, 11]], [10, 11], pr_bag_undo_protect([], [], [], $bag_anc, $bag_anc), [11], $bag_anc)['remove'] === [10, 11]);
+pr_check("undo protect: live matches, seeds (Product and Colorway) and accepted products, deduplicated",
+         pr_bag_undo_protect([$bag_B], [['name_node' => 11, 'colorway_node' => 22]], [11], $bag_anc, $bag_anc) === [20, 21, 10, 11, 22]);
 pr_check("undo: nothing to undo removes nothing", pr_bag_undo_plan([], [], [5], [], [5], $bag_anc)['remove'] === []);
 pr_check("tables: the columns added later are in the CREATE statement exactly as pr_bag_ensure_columns adds them",
          (static function (): bool {
@@ -938,8 +950,10 @@ pr_check("wiring: an automatic tag is never a seed: seed loading and the check b
 $bag_undo = $bag_fn('pr_bag_undo_matches');
 pr_check("wiring: undo takes only the pass's complete writes, one photo at a time under the photo's lock, through pr_bag_undo_plan and the shared relied-on set",
          str_contains($bag_undo, "state = 'applied' AND decided_by = 0 AND auto_run <> ''")
-         && preg_match('/db_begin_transaction\(.pr_bag_undo.\).*?pr_bag_lock_photo\(\$res\).*?FOR UPDATE.*?pr_bag_relied_on\(\$live.*?product_bag_tag.*?pr_bag_undo_plan\(.*?delete_resource_nodes\(\$res, \$plan\[.remove.\], false\).*?resource_log\(.*?SET state = .undone., decided_at = NOW\(\), kept_written = \?.*?SET kept_written = \? WHERE ref = \? AND state = .undone.*?db_end_transaction/s', $bag_undo) === 1
+         && preg_match('/db_begin_transaction\(.pr_bag_undo.\).*?pr_bag_lock_photo\(\$res\).*?FOR UPDATE.*?pr_bag_undo_protect\(\s*\$live,.*?product_bag_tag.*?product_suggestion.*?pr_bag_undo_plan\(.*?delete_resource_nodes\(\$res, \$plan\[.remove.\], false\).*?resource_log\(.*?SET state = .undone., decided_at = NOW\(\), kept_written = \?.*?SET kept_written = \? WHERE ref = \? AND state = .undone.*?db_end_transaction/s', $bag_undo) === 1
          && str_contains($bag_undo, "['decided_at'] === null") && str_contains($bag_undo, "state = 'undone' AND kept_written <> ''")
+         && str_contains($bag_undo, 'FROM product_suggestion WHERE resource = ? AND state = \'accepted\'", [\'i\', $res])')
+         && !str_contains($bag_undo, 'decided_at >=') && str_contains($bag_undo, 'pr_bag_undo_protect(')
          && str_contains($bag_undo, "'pr_bag_undo_matches needs exactly one of run, match or resource'"));
 pr_check("wiring: Accept's recovery and undo share pr_bag_relied_on; a reopened automatic claim drops its run id",
          str_contains($bag_fn('pr_bag_accept_recover'), "pr_bag_relied_on(\$others, 'pr_nodes_to_apply', 'pr_model_nodes_with_ancestors')")

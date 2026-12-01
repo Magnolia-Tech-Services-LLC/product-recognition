@@ -49,6 +49,8 @@ are never used as seeds. Take a night back with
 (or --match=N, or --resource=N). Undo removes only nodes the pass wrote, only while nothing live on
 the photo (another match, a person's Accept or seed, a leaf under it) relies on them; what it has to
 keep is checked again by the next undo on that photo. A match that was undone is not suggested again.
+Known limit: a tag a person adds again by hand after the automatic write (including re-saving the
+field) cannot be told apart from the pass's, and undo removes it.
 The first writing run after deploying adds two columns to product_bag_match (auto_run, kept_written).
 
 Database structure: the feature adds three tables (product_bag_tag, product_cutout_feature,

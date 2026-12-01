@@ -38,6 +38,8 @@
  * --undo-bag-matches (#37) takes back what the nightly pass wrote unattended (product_recognition_bag_auto_apply):
  * a whole run (the id --bag-match prints and each resource log note carries), one match, or every automatic
  * match on one photo. Exactly one selector. A person's accepted match is never undone.
+ * Known limit: a tag a person adds again by hand after the automatic write (including re-saving the field) cannot
+ * be told apart from the pass's, and undo removes it.
  *
  * --values-file=FILE: a Google `values:batchGet` response body (valueRanges[0] = 'MPL - Sellable'!A2:F,
  * valueRanges[1] = 'MPL - SMU'!A2:F), for a DAM with no Google credential. No network call is made.

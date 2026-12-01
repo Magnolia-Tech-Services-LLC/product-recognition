@@ -900,6 +900,31 @@ function pr_bag_relied_on(array $applied, callable $product_nodes, callable $col
 }
 
 /**
+ * Everything an undo must leave on a photo, before ancestors: what the live applied matches rely on
+ * (pr_bag_relied_on), each person's seed there (Product and Colorway with ancestors), and every Product a
+ * person accepted from the classify suggestions on the photo, at any time. No time filter: a match wrote only
+ * nodes that were absent, so protecting more can only keep a tag, never remove one.
+ *
+ * @param list<array<string,mixed>> $live applied matches that stay
+ * @param list<array{name_node:int|string,colorway_node:int|string}> $seeds
+ * @param list<int> $accepted_products model_node of accepted product_suggestion rows
+ * @param callable(int):list<int> $product_nodes
+ * @param callable(int):list<int> $colorway_nodes
+ * @return list<int>
+ */
+function pr_bag_undo_protect(array $live, array $seeds, array $accepted_products, callable $product_nodes, callable $colorway_nodes): array
+{
+    $out = pr_bag_relied_on($live, $product_nodes, $colorway_nodes);
+    foreach ($seeds as $seed) {
+        $out = array_merge($out, $product_nodes((int)$seed['name_node']), $colorway_nodes((int)$seed['colorway_node']));
+    }
+    foreach ($accepted_products as $node) {
+        $out = array_merge($out, $product_nodes((int)$node));
+    }
+    return array_values(array_unique(array_map('intval', $out)));
+}
+
+/**
  * Whether the nightly pass may write this run (#37): the setting is on, and the safety report
  * (pr_bag_report, run this night on the reviewed bags) finished without error and met the enable condition.
  * A report that stopped (service down, competitor pool refused over the cap, too few seeds) is a refusal.
