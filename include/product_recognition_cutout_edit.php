@@ -860,8 +860,8 @@ function pr_cutout_auto_detect(int $ref, string $checksum, int $index): ?array
         return null;
     }
     $boxes = $live['boxes'];
-    # Single-cutout photo already tagged by a human -> treat as accurate, do not re-detect.
-    if (count($boxes) <= 1 && pr_resource_model_leaves($ref) !== []) {
+    # Photo already has a Product Name leaf for every cutout -> treat as accurate, do not re-detect.
+    if (count(pr_resource_model_leaves($ref)) >= count($boxes)) {
         return null;
     }
     # Existing human seed on this cutout -> do not re-detect.

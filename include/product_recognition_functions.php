@@ -933,7 +933,8 @@ function pr_service_post(string $path, array $fields, ?string $file = null,
     curl_close($ch);
 
     if ($body === false || $http_status !== 200) {
-        logScript("product_recognition: POST $path failed (HTTP $http_status) $err");
+        $msg = "product_recognition: POST $path failed (HTTP $http_status) $err";
+        PHP_SAPI === 'cli' && function_exists('logScript') ? logScript($msg) : error_log($msg);
         return null;
     }
     $decoded = json_decode($body, true);
