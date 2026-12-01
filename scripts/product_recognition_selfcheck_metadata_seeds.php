@@ -64,7 +64,19 @@ $funnel = $ms_run([$ms_photo(30), $ms_photo(31, ['colorways' => []]), $ms_photo(
                    $ms_photo(34, ['names' => [13]]), $ms_photo(35, ['names' => [12]]), $ms_photo(36, ['colorways' => [5]]),
                    $ms_photo(37, ['bbox' => '']), $ms_photo(38, ['seeded' => true])]);
 pr_check("filter: counts are a funnel, each step counted among the survivors of the one before",
-         $funnel['counts'] === array_combine(PR_METADATA_SEED_STEPS, [9, 8, 7, 6, 5, 4, 3, 2, 1]));
+         $funnel['counts'] === array_combine(PR_METADATA_SEED_STEPS, [9, 8, 7, 6, 5, 4, 3, 2, 2, 1]));
+
+# --- seeds the matcher would ignore take no cap slot -------------------------------------
+$ms_auto = [['resource' => 40, 'region_index' => 0, 'file_checksum' => 'sum40', 'bbox' => '[0.1,0.1,0.5,0.9]', 'name_node' => 10, 'colorway_node' => 1]];
+pr_check("ignored: a cutout the nightly pass already tagged the same way is out; a different colorway or Name there is not",
+         $ms_ids($ms_run([$ms_photo(40, ['auto' => $ms_auto])])) === []
+         && $ms_ids($ms_run([$ms_photo(40, ['auto' => [['colorway_node' => 2] + $ms_auto[0]]])])) === [40]
+         && $ms_ids($ms_run([$ms_photo(40, ['auto' => [['name_node' => 11] + $ms_auto[0]]])])) === [40]);
+pr_check("ignored: features given up or unusable are out; ok, not yet computed, and mid-retry are in",
+         $ms_ids($ms_run([$ms_photo(41, ['feature' => ['status' => 'attempt', 'attempts' => 3]]),
+                          $ms_photo(42, ['feature' => ['status' => 'unusable', 'attempts' => 1]])])) === []
+         && $ms_ids($ms_run([$ms_photo(43, ['feature' => ['status' => 'ok', 'attempts' => 1]]), $ms_photo(44),
+                             $ms_photo(45, ['feature' => ['status' => 'attempt', 'attempts' => 1]])])) === [43, 44, 45]);
 
 # --- studio test (the one pr_studio_seed uses) --------------------------------------------
 pr_check("studio: /studio/, ecomm, jpeg_hr, png_hr count; /lifestyle/ never does, even beside one of them",
@@ -135,41 +147,135 @@ pr_check("wiring: unseed has exactly one DELETE, on product_bag_tag, keyed on th
          substr_count($un_src, 'DELETE') === 1 && str_contains($un_src, "'DELETE FROM product_bag_tag WHERE user = ?', ['i', PR_BAG_METADATA_SEED_USER]")
          && !str_contains($un_src, 'UPDATE'));
 
-# --- unseed against a fake table: marked rows go, a person's and an unattributed import's stay
-if (!function_exists('ps_query') && !function_exists('ps_value') && !function_exists('sql_affected_rows')
-    && !function_exists('pr_bag_tables_exist') && !function_exists('pr_bag_arm_exceptions')) {
-    $GLOBALS['ms_tags'] = [['ref' => 1, 'user' => 5], ['ref' => 2, 'user' => -1], ['ref' => 3, 'user' => 0], ['ref' => 4, 'user' => -1],
-                           ['ref' => 5, 'user' => null], ['ref' => 6, 'user' => 1], ['ref' => 7, 'user' => -1]];
-    $GLOBALS['ms_deleted'] = 0;
-    function pr_bag_arm_exceptions(): void
+# --- the race, the report's truth set, the scan, the cap's count, the arguments (wiring) ---
+$ms_bm = (string)file_get_contents(dirname(__DIR__) . '/include/product_recognition_bag_match.php');
+$ms_fn = static function (string $name) use ($ms_bm): string {
+    $at = (int)strpos($ms_bm, "function $name(");
+    $next = strpos($ms_bm, "\nfunction ", $at + 1);
+    return substr($ms_bm, $at, ($next === false ? strlen($ms_bm) : $next) - $at);
+};
+$ms_locked = $ms_fn('pr_bag_store_tag_locked');
+pr_check("race: an insert-only save checks for any seed on the resource first thing under the photo's lock and writes nothing if there is one, before any UPDATE",
+         preg_match('/^[^{]*\{\s*if \(\$insert_only && \(int\)ps_value\(.SELECT COUNT\(\*\) AS value FROM product_bag_tag WHERE resource = \?.[^;]*> 0\) \{\s*return false;\s*\}/', $ms_locked) === 1
+         && strpos($ms_locked, 'return false;') < strpos($ms_locked, 'UPDATE product_bag_tag'));
+pr_check("race: pr_bag_store_tag rolls back and returns false when nothing was written; the import passes insert-only only for metadata seeds",
+         preg_match('/pr_bag_store_tag_locked\([^;]*\$insert_only\);\s*if \(!\$saved\) \{[^}]*db_rollback_transaction\(.pr_bag_seed.\);\s*return false;/', $ms_fn('pr_bag_store_tag')) === 1
+         && str_contains($ms_fn('pr_bag_import_tags'), '(int)($row[\'user\'] ?? 0), $metadata_seed'));
+$ms_report = $ms_fn('pr_bag_report');
+pr_check("report: seeds with the metadata marker are candidates but never queries or tally, and too few person seeds is an error (no verdict)",
+         str_contains($ms_report, 'PR_BAG_METADATA_SEED_USER))') && str_contains($ms_report, 'pr_bag_report_chunks($judged)')
+         && str_contains($ms_report, 'pr_bag_build_candidates($seeds, $competitors)') && str_contains($ms_report, 'if (count($judged) < 2)')
+         && !str_contains($ms_report, 'pr_bag_report_chunks($seeds)') && str_contains($ms_fn('pr_bag_load_seeds'), "'user' => (int)(\$tag['user'] ?? 0)"));
+pr_check("report: no person seed means no verdict, so pr_bag_auto_permit cannot allow writing on metadata agreement",
+         pr_bag_auto_permit(['auto_apply' => true], ['error' => 'fewer than two usable seeds from a person', 'verdict' => ['ok' => false]]) === 'report_error');
+pr_check("scan: active photos only (archive = 0), and the cap counts the matcher's usable and waiting seeds, any user",
+         str_contains($ms_run_src, 'r.archive = 0') && str_contains($ms_run_src, 'pr_bag_load_seeds()')
+         && str_contains($ms_run_src, "'features_pending'") && !str_contains($ms_run_src, 'WHERE user = ?'));
+$ms_cli = (string)file_get_contents(__DIR__ . '/product_recognition_cli.php');
+pr_check("cli: both seed modes reject any argument but their own",
+         preg_match("/case '--seed-bag-tags-from-metadata':.*?Unknown argument for --seed-bag-tags-from-metadata/s", $ms_cli) === 1
+         && preg_match("/case '--unseed-metadata-bag-tags':\s*foreach \(array_slice\(\\\$modes, 1\) as \\\$m\) \{\s*if \(\\\$m !== '--dry-run'\) \{\s*fwrite\(STDERR, \"Unknown argument for --unseed/", $ms_cli) === 1);
+
+# --- every non-person path against a fake database ---------------------------------------
+# A person's tag (user > 0) is replaced only by a person. The real store functions run on a small in-memory
+# product_bag_tag; skipped when the database functions are real (the full self-check).
+if (!function_exists('ps_query') && !function_exists('ps_value') && !function_exists('sql_affected_rows')) {
+    $GLOBALS['ms_db'] = ['tags' => [], 'next' => 1, 'deleted' => 0];
+    function ms_db_reset(array $tags): void
     {
+        $GLOBALS['ms_db'] = ['tags' => $tags, 'next' => 100, 'deleted' => 0];
     }
-    function pr_bag_tables_exist(bool $refresh = false): bool
+    function ps_value(string $sql, array $params = [], $default = 0)
     {
-        return true;
-    }
-    function ps_value(string $sql, array $params, $default)
-    {
-        return str_contains($sql, 'product_bag_match') ? 0 : count(array_filter($GLOBALS['ms_tags'], static fn(array $t): bool => $t['user'] === $params[1]));
+        $tags = $GLOBALS['ms_db']['tags'];
+        if (str_contains($sql, 'information_schema')) {
+            return 3;
+        }
+        if (str_contains($sql, 'product_bag_match')) {
+            return 0;
+        }
+        if (str_contains($sql, 'WHERE resource = ?')) {
+            return count(array_filter($tags, static fn(array $t): bool => $t['resource'] === $params[1]));
+        }
+        return count(array_filter($tags, static fn(array $t): bool => $t['user'] === $params[1]));
     }
     function ps_query(string $sql, array $params = []): array
     {
-        $before = count($GLOBALS['ms_tags']);
-        $GLOBALS['ms_tags'] = array_values(array_filter($GLOBALS['ms_tags'], static fn(array $t): bool => $t['user'] !== $params[1]));
-        $GLOBALS['ms_deleted'] = $before - count($GLOBALS['ms_tags']);
+        $db = &$GLOBALS['ms_db'];
+        if (str_contains($sql, 'LEFT JOIN product_region')) {
+            $rows = [];
+            foreach (array_filter($params, 'is_int') as $res) {
+                $rows[] = ['resource' => $res, 'file_checksum' => 'sum' . $res, 'bbox' => '[[0.1,0.1,0.5,0.9]]', 'stamp' => pr_region_stamp('sum' . $res)];
+            }
+            return $rows;
+        }
+        if (str_starts_with($sql, 'SELECT * FROM product_bag_tag WHERE resource = ? AND file_checksum = ?')) {
+            return array_values(array_filter($db['tags'], static fn(array $t): bool => $t['resource'] === $params[1] && $t['file_checksum'] === $params[3]));
+        }
+        if (str_starts_with($sql, 'UPDATE product_bag_tag SET')) {
+            foreach ($db['tags'] as &$t) {
+                if ($t['ref'] === $params[11]) {
+                    $t = ['region_index' => $params[1], 'bbox' => $params[3], 'name_node' => $params[5], 'colorway_node' => $params[7], 'user' => $params[9]] + $t;
+                }
+            }
+            return [];
+        }
+        if (str_starts_with($sql, 'INSERT INTO product_bag_tag')) {
+            $db['tags'][] = ['ref' => $db['next']++, 'resource' => $params[1], 'region_index' => $params[3], 'file_checksum' => $params[5],
+                             'bbox' => $params[7], 'name_node' => $params[9], 'colorway_node' => $params[11], 'user' => $params[13]];
+            return [];
+        }
+        if (str_starts_with($sql, 'DELETE FROM product_bag_tag WHERE user = ?')) {
+            $before = count($db['tags']);
+            $db['tags'] = array_values(array_filter($db['tags'], static fn(array $t): bool => $t['user'] !== $params[1]));
+            $db['deleted'] = $before - count($db['tags']);
+        }
         return [];
     }
     function sql_affected_rows(): int
     {
-        return $GLOBALS['ms_deleted'];
+        return $GLOBALS['ms_db']['deleted'];
     }
+    include_once dirname(__DIR__) . '/include/product_recognition_bag_match.php';
+    $ms_tag = static fn(int $ref, int $resource, int $user, ?int $name = 10): array => [
+        'ref' => $ref, 'resource' => $resource, 'region_index' => 0, 'file_checksum' => 'sum' . $resource, 'bbox' => '[0.1,0.1,0.5,0.9]',
+        'name_node' => $name, 'colorway_node' => 1, 'user' => $user];
+    $ms_box = [0.1, 0.1, 0.5, 0.9];
+    $ms_tags = static fn(): array => $GLOBALS['ms_db']['tags'];
+
+    $person = $ms_tag(1, 1, 5);
+    ms_db_reset([$person]);
+    $r1 = pr_bag_store_tag_locked(1, 0, 'sum1', $ms_box, 11, 2, PR_BAG_METADATA_SEED_USER, true);
+    $r2 = pr_bag_store_tag_locked(1, 0, 'sum1', $ms_box, 11, 2, PR_BAG_METADATA_SEED_USER);
+    $r3 = pr_bag_store_tag_locked(1, 0, 'sum1', $ms_box, 11, 2, 0);
+    $r4 = pr_bag_store_tag_locked(1, 0, 'sum1', $ms_box, 11, 2, 0, true);
+    pr_check("person tag: metadata seeding (insert-only or not), and an import with no user, leave a user > 0 row exactly as it is",
+             $r1 === false && $r2 === false && $r3 === false && $r4 === false && $ms_tags() === [$person]);
     $dry = pr_metadata_seed_unseed(true);
-    pr_check("unseed: a dry run counts the marked rows and deletes none", $dry === ['found' => 3, 'deleted' => 0, 'applied_matches' => 0] && count($GLOBALS['ms_tags']) === 7);
     $real = pr_metadata_seed_unseed(false);
-    pr_check("unseed: deletes exactly the marked rows; a person's seeds, an unattributed import (user 0) and a NULL user stay",
-             $real === ['found' => 3, 'deleted' => 3, 'applied_matches' => 0]
-             && array_column($GLOBALS['ms_tags'], 'ref') === [1, 3, 5, 6]);
+    pr_check("person tag: unseed (dry or real) neither updates nor deletes it", $dry['found'] === 0 && $real['deleted'] === 0 && $ms_tags() === [$person]);
+
+    ms_db_reset([$ms_tag(1, 1, 5), $ms_tag(2, 2, -1), $ms_tag(3, 3, 0), $ms_tag(4, 4, -1), $ms_tag(5, 5, 1), $ms_tag(6, 6, -1)]);
+    $dry = pr_metadata_seed_unseed(true);
+    pr_check("unseed: a dry run counts the marked rows and deletes none", $dry === ['found' => 3, 'deleted' => 0, 'applied_matches' => 0] && count($ms_tags()) === 6);
+    $real = pr_metadata_seed_unseed(false);
+    pr_check("unseed: deletes exactly the marked rows; a person's seeds and an unattributed import (user 0) stay",
+             $real === ['found' => 3, 'deleted' => 3, 'applied_matches' => 0] && array_column($ms_tags(), 'ref') === [1, 3, 5]);
     pr_check("unseed: a second run finds nothing", pr_metadata_seed_unseed(false) === ['found' => 0, 'deleted' => 0, 'applied_matches' => 0]);
+
+    ms_db_reset([]);
+    $ins = pr_bag_store_tag_locked(8, 0, 'sum8', $ms_box, 10, 1, PR_BAG_METADATA_SEED_USER, true);
+    $again = pr_bag_store_tag_locked(8, 0, 'sum8', $ms_box, 11, 2, PR_BAG_METADATA_SEED_USER, true);
+    pr_check("metadata seeding: inserts on a resource with no seed, and never again on one that has any (no update, a second row is not added)",
+             $ins === true && $again === false && count($ms_tags()) === 1 && $ms_tags()[0]['user'] === -1 && $ms_tags()[0]['name_node'] === 10);
+
+    ms_db_reset([$ms_tag(1, 1, 5), $ms_tag(2, 2, -1)]);
+    pr_bag_store_tag_locked(1, 0, 'sum1', $ms_box, 11, 2, 7);
+    pr_bag_store_tag_locked(2, 0, 'sum2', $ms_box, 11, 2, 7);
+    $by = array_column($ms_tags(), null, 'ref');
+    pr_check("a person's save still replaces another person's seed and a metadata seed (the row becomes theirs, so unseed keeps it)",
+             $by[1]['user'] === 7 && $by[1]['name_node'] === 11 && $by[2]['user'] === 7 && $by[2]['colorway_node'] === 2
+             && pr_metadata_seed_unseed(false)['deleted'] === 0);
 } else {
-    printf("%-4s %s\n", 'skip', 'unseed against a fake table (the database functions are real here)');
+    printf("%-4s %s\n", 'skip', 'non-person paths against a fake database (the database functions are real here)');
 }

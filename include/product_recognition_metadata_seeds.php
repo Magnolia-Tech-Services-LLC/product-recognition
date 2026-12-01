@@ -19,7 +19,7 @@ const PR_METADATA_SEED_PER_PAIR = 10;
 
 /** The funnel steps, in the order the filters run. */
 const PR_METADATA_SEED_STEPS = ['live', 'one_colorway', 'not_mystery', 'one_name', 'leaf_model', 'not_withheld',
-                                'labels_bind', 'one_cutout', 'no_seed'];
+                                'labels_bind', 'one_cutout', 'not_ignored', 'no_seed'];
 
 /**
  * The studio test of pr_studio_seed: not a lifestyle path, and a studio, ecomm, jpeg_hr or png_hr one.
@@ -46,8 +46,9 @@ function pr_metadata_seed_is_studio(array $paths): bool
 /**
  * Run the filters over photos, in order, counting how many survive each step.
  *
- * @param list<array{resource:int,checksum:string,colorways:list<int>,names:list<int>,stamp:?string,bbox:string,seeded:bool}> $photos
- *        colorways and names are the photo's leaf nodes of the two fields
+ * @param list<array{resource:int,checksum:string,colorways:list<int>,names:list<int>,stamp:?string,bbox:string,seeded:bool,auto:list<array<string,mixed>>,feature:?array<string,mixed>}> $photos
+ *        colorways and names are the photo's leaf nodes of the two fields; auto is pr_bag_auto_written() for the
+ *        photo; feature is its region 0 feature row for the current file (null: none yet)
  * @param array{colorway_names:array<int,string>,is_leaf_model:callable(int):bool,withheld:array<int,true>,binds:callable(int,int):bool} $deps
  * @return array{counts:array<string,int>,candidates:list<array{resource:int,checksum:string,name_node:int,colorway_node:int,bbox:list<float>}>}
  */
@@ -89,6 +90,16 @@ function pr_metadata_seed_filter(array $photos, array $deps): array
             continue;
         }
         $counts['one_cutout']++;
+        # A seed pr_bag_seed_reason would ignore must not take a cap slot: one that only repeats what the nightly pass
+        # wrote on this cutout, or whose cutout features failed for good or are unusable.
+        $now = ['file_checksum' => $checksum, 'bboxes' => [0 => array_map('floatval', array_values((array)$boxes[0]))]];
+        $feature = $photo['feature'] ?? null;
+        if (pr_bag_seed_from_auto(['name_node' => $name, 'colorway_node' => $colorway], 0, $now, (array)($photo['auto'] ?? []))
+            || ($feature !== null && (pr_bag_feature_state($feature) === 'given_up'
+                || (pr_bag_feature_state($feature) === 'done' && (string)$feature['status'] !== 'ok')))) {
+            continue;
+        }
+        $counts['not_ignored']++;
         if ($photo['seeded']) {
             continue;
         }
@@ -226,7 +237,7 @@ function pr_metadata_seed_run(int $per_pair, bool $dry_run): array
         pr_bag_arm_exceptions();
         $rows = ps_query(
             "SELECT r.ref, r.file_checksum FROM resource r
-              WHERE r.ref > ? AND r.resource_type IN ($in) AND " . pr_bag_live_sql('r') . "
+              WHERE r.ref > ? AND r.resource_type IN ($in) AND r.archive = 0 AND " . pr_bag_live_sql('r') . "
               ORDER BY r.ref LIMIT 1000",
             ['i', $after]
         );
@@ -238,7 +249,7 @@ function pr_metadata_seed_run(int $per_pair, bool $dry_run): array
         $photos = [];
         foreach ($rows as $r) {
             $photos[(int)$r['ref']] = ['resource' => (int)$r['ref'], 'checksum' => (string)$r['file_checksum'], 'colorways' => [],
-                                       'names' => [], 'stamp' => null, 'bbox' => '', 'seeded' => false];
+                                       'names' => [], 'stamp' => null, 'bbox' => '', 'seeded' => false, 'auto' => [], 'feature' => null];
         }
         $marks = pr_bag_marks($ids);
         $params = pr_bag_int_params($ids);
@@ -257,6 +268,23 @@ function pr_metadata_seed_run(int $per_pair, bool $dry_run): array
         }
         foreach (ps_array("SELECT DISTINCT resource AS value FROM product_bag_tag WHERE resource IN ($marks)", $params) as $seeded) {
             $photos[(int)$seeded]['seeded'] = true;
+        }
+        foreach (pr_bag_auto_written($ids) as $res => $auto) {
+            $photos[(int)$res]['auto'] = $auto;
+        }
+        # Only a feature row current for the cutout as it is now (checksum, box, mask) counts: a stale one is replaced
+        # by the feature pass, so its failure says nothing about this cutout.
+        $cuts = [];
+        foreach ($photos as $res => $p) {
+            $pb = pr_decode_bboxes((string)$p['bbox']);
+            if ($p['checksum'] !== '' && $p['stamp'] !== null && count($pb) === 1) {
+                $cuts[$res] = ['file_checksum' => $p['checksum'], 'bboxes' => [0 => array_map('floatval', array_values((array)$pb[0]))]];
+            }
+        }
+        $feature_rows = ps_query("SELECT ref, resource, region_index, file_checksum, bbox, mask_mtime, status, attempts FROM product_cutout_feature
+                                   WHERE region_index = 0 AND resource IN ($marks)", $params);
+        foreach (pr_bag_current_features($feature_rows, $cuts, 'pr_bag_mask_mtime') as $key => $f) {
+            $photos[(int)$f['resource']]['feature'] = $f;
         }
         $step = pr_metadata_seed_filter(array_values($photos), $deps);
         foreach ($step['counts'] as $k => $v) {
@@ -282,10 +310,21 @@ function pr_metadata_seed_run(int $per_pair, bool $dry_run): array
     }
     unset($c);
 
+    # The cap counts every seed the matcher would use for the pair, a person's included: usable ones, and ones only
+    # waiting for their features. Stale or ignored seeds do not count.
     $taken = [];
-    foreach (ps_query('SELECT name_node, colorway_node, COUNT(*) AS n FROM product_bag_tag WHERE user = ? GROUP BY name_node, colorway_node',
-                      ['i', PR_BAG_METADATA_SEED_USER]) as $t) {
-        $taken[(int)$t['name_node'] . '|' . (int)$t['colorway_node']] = (int)$t['n'];
+    $pair_of = [];
+    foreach (ps_query('SELECT ref, name_node, colorway_node FROM product_bag_tag') as $t) {
+        $pair_of[(int)$t['ref']] = (int)$t['name_node'] . '|' . (int)$t['colorway_node'];
+    }
+    $loaded = pr_bag_load_seeds();
+    foreach ($loaded['usable'] as $u) {
+        $taken[(int)$u['product'] . '|' . (int)$u['colorway']] = ($taken[(int)$u['product'] . '|' . (int)$u['colorway']] ?? 0) + 1;
+    }
+    foreach ($loaded['ignored'] as $i) {
+        if ($i['reason'] === 'features_pending' && isset($pair_of[(int)$i['ref']])) {
+            $taken[$pair_of[(int)$i['ref']]] = ($taken[$pair_of[(int)$i['ref']]] ?? 0) + 1;
+        }
     }
     $out['taken'] = array_sum($taken);
     # The same test the import applies: a cutout with no readable alpha mask is no bag.
@@ -341,16 +380,16 @@ function pr_metadata_seed_unseed(bool $dry_run): array
  */
 function pr_metadata_seed_report(array $r, int $per_pair, bool $dry_run): array
 {
-    $label = ['live' => 'live photos of a configured resource type', 'one_colorway' => 'exactly one Colorway leaf',
+    $label = ['live' => 'active photos of a configured resource type', 'one_colorway' => 'exactly one Colorway leaf',
               'not_mystery' => 'not a mystery colorway', 'one_name' => 'exactly one Name leaf',
               'leaf_model' => 'Name is a leaf model', 'not_withheld' => 'not never-auto-apply',
               'labels_bind' => 'Name and Colorway bind by label', 'one_cutout' => 'current cutouts, exactly one box',
-              'no_seed' => 'no seed yet'];
+              'not_ignored' => 'not a seed the matcher would ignore', 'no_seed' => 'no seed yet'];
     $lines = [];
     foreach ($label as $k => $text) {
         $lines[] = sprintf('  %-8d %s', (int)($r['counts'][$k] ?? 0), $text);
     }
-    $lines[] = sprintf('Candidates %d, seeds already marked %d, per pair cap %d', $r['candidates'], $r['taken'], $per_pair);
+    $lines[] = sprintf('Candidates %d, seeds the pairs already have %d, per pair cap %d', $r['candidates'], $r['taken'], $per_pair);
     $lines[] = sprintf('Pairs %d, seeds %s %d, masks unusable %d', $r['pairs'], $dry_run ? 'it would write' : 'chosen', $r['seeds'], $r['mask_unusable']);
     $lines[] = 'Top pairs by seeds:';
     foreach ($r['top'] as $t) {

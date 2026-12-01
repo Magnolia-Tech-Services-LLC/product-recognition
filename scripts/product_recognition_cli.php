@@ -778,6 +778,12 @@ switch ($mode) {
         break;
 
     case '--unseed-metadata-bag-tags':
+        foreach (array_slice($modes, 1) as $m) {
+            if ($m !== '--dry-run') {
+                fwrite(STDERR, "Unknown argument for --unseed-metadata-bag-tags: $m (only --dry-run)\n");
+                exit(1);
+            }
+        }
         $stats = $pr_cli_run(fn() => pr_metadata_seed_unseed($dry_run));
         if ($stats === null) {
             exit(0);
