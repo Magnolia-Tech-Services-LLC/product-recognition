@@ -1211,7 +1211,12 @@ function HookProduct_recognitionViewCustompanels()
                         panel.querySelectorAll('.pr-bag-ui[data-region="' + region + '"] form.pr-bag-tag input[name=bbox], form.pr-row-delete-form[data-region="' + region + '"] input[name=bbox]').forEach(function (el) {
                             el.value = JSON.stringify(r.bbox);
                         });
-                        say(T.saved);
+                        if (r.detected && r.detected.model_name) {
+                            var pct = r.detected.confidence != null ? ' (' + Math.round(r.detected.confidence * 100) + '%)' : '';
+                            say(T.saved + ' ' + r.detected.model_name + pct + '. ' + T.reload);
+                        } else {
+                            say(T.saved);
+                        }
                         draw();
                     } else {
                         // Keep controls disabled while auto-reloading so a second click cannot add a duplicate cutout.

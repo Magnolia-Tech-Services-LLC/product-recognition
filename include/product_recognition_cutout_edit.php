@@ -841,3 +841,76 @@ function pr_recut_parse_prompt($raw): ?array
     }
     return ['v' => 1, 'box' => $box, 'points' => $points];
 }
+
+/**
+ * Automatic product detection right after a new or recut cutout is saved.
+ * Skips when a human already tagged this cutout/photo (existing seed on this cutout, accepted
+ * suggestion on this index, or any Product Name leaf already tagged on a single-cutout photo).
+ * Fails soft if the recognition service does not answer so the saved cutout is unaffected.
+ *
+ * @return ?array{model_node:int,model_name:string,confidence:?float}
+ */
+function pr_cutout_auto_detect(int $ref, string $checksum, int $index): ?array
+{
+    if ($ref <= 0 || $checksum === '' || $index < 0 || !pr_is_configured()) {
+        return null;
+    }
+    $live = pr_cutout_edit_live($ref, $checksum);
+    if ($live['error'] !== '' || !isset($live['boxes'][$index])) {
+        return null;
+    }
+    $boxes = $live['boxes'];
+    # Photo already has a Product Name leaf for every cutout -> treat as accurate, do not re-detect.
+    if (count(pr_resource_model_leaves($ref)) >= count($boxes)) {
+        return null;
+    }
+    # Existing human seed on this cutout -> do not re-detect.
+    if (pr_bag_tables_exist()) {
+        $seeds = ps_query(
+            'SELECT ref, bbox, region_index FROM product_bag_tag WHERE resource = ? AND file_checksum = ?',
+            ['i', $ref, 's', $checksum]
+        );
+        if (pr_cutout_edit_seeds_on($seeds, $checksum, $boxes, $index) !== []) {
+            return null;
+        }
+    }
+    # Existing accepted suggestion on this cutout -> do not re-detect.
+    $accepted = ps_value(
+        "SELECT COUNT(*) AS value FROM product_suggestion WHERE resource = ? AND region_index = ? AND state = 'accepted'",
+        ['i', $ref, 'i', $index],
+        0
+    );
+    if ((int)$accepted > 0) {
+        return null;
+    }
+    $mask = pr_mask_file($ref, $checksum, $index);
+    if (!is_file($mask)) {
+        return null;
+    }
+    try {
+        $leaves = pr_leaf_models();
+        $ident = pr_region_identity($ref, $checksum, $index, $mask, $leaves, [], true);
+        $node = (int)($ident['model_node'] ?? 0);
+        if ($node <= 0 || empty($ident['name_resolved']) || !isset($leaves[$node])) {
+            return null;
+        }
+        $conf = isset($ident['confidence']) && $ident['confidence'] !== null ? (float)$ident['confidence'] : null;
+        $top_ref = isset($ident['top_reference']) && (int)$ident['top_reference'] > 0 ? (int)$ident['top_reference'] : null;
+        ps_query(
+            "DELETE FROM product_suggestion WHERE resource = ? AND region_index = ? AND state = 'open'",
+            ['i', $ref, 'i', $index]
+        );
+        ps_query(
+            "INSERT INTO product_suggestion (resource, model_node, confidence, top_similarity, top_reference, rank_order, state, region_index)
+             VALUES (?, ?, ?, NULL, ?, 1, 'open', ?)",
+            ['i', $ref, 'i', $node, 'd', $conf, 'i', $top_ref, 'i', $index]
+        );
+        return [
+            'model_node' => $node,
+            'model_name' => (string)$leaves[$node],
+            'confidence' => $conf,
+        ];
+    } catch (Throwable $e) {
+        return null;
+    }
+}
