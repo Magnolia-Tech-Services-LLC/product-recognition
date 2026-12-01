@@ -433,29 +433,48 @@ function HookProduct_recognitionViewCustompanels()
                             <button form="<?php echo escape($picker_id); ?>" type="submit">
                                 <?php echo escape($lang['product_recognition_apply']); ?>
                             </button>
-                            <?php if ($can_pin_cutout) { ?>
+                            <?php
+                            $bag_here = (empty($row['fallback']) && $bag_live && !$is_bad)
+                                ? ($bag_panel[(int)$row['region']] ?? ['seed' => null, 'match' => null])
+                                : ['seed' => null, 'match' => null];
+                            $can_seed_pin = empty($row['fallback']) && $bag_live && !$is_bad;
+                            if ($can_pin_cutout || $can_seed_pin) { ?>
                             <form method="post" action="<?php echo escape($pin); ?>" class="pr-pin"
+                                  data-region="<?php echo (int)$row['region']; ?>"
                                   style="display:inline;"
                                   onsubmit="return <?php echo $post_js; ?>(this, true);">
                                 <?php generateFormToken('pr_reference'); ?>
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
                                 <input type="hidden" name="region" value="<?php echo (int)$row['region']; ?>" />
                                 <input type="hidden" name="action" value="pin" />
+                                <?php if ($can_seed_pin) { ?>
+                                <input type="hidden" name="file_checksum" value="<?php echo escape($checksum); ?>" />
+                                <input type="hidden" name="bbox" value="<?php echo escape(json_encode($bag_boxes[(int)$row['region']] ?? [])); ?>" />
+                                <?php } ?>
                                 <input type="hidden" name="model_text"
                                        id="<?php echo escape($picker_id); ?>-pin-model"
-                                       value="<?php echo escape($pre['model_text'] !== '' ? $pre['model_text'] : $tagged_model); ?>" />
+                                       <?php echo $region_count > 1 ? 'data-keep-seed="1"' : ''; ?>
+                                       value="<?php echo escape($can_seed_pin ? $bag_pre['model_text'] : ($pre['model_text'] !== '' ? $pre['model_text'] : $tagged_model)); ?>" />
+                                <input type="hidden" name="colorway_text"
+                                       id="<?php echo escape($picker_id); ?>-pin-colorway"
+                                       value="<?php echo escape($can_seed_pin ? $bag_pre['colorway_text'] : $pre['colorway_text']); ?>" />
                                 <?php if ($in_modal) { ?>
                                 <input type="hidden" name="modal" value="true" />
                                 <?php } ?>
-                                <button type="submit"><?php echo escape($lang['product_recognition_pin']); ?></button>
+                                <button type="submit" title="<?php echo escape($lang['product_recognition_bag_save_help']); ?>"><?php echo escape($lang['product_recognition_pin']); ?></button>
                             </form>
                             <?php } ?>
-                            <?php if ($ref_status === 'pinned') { ?>
+                            <?php if ($ref_status === 'pinned' || $bag_here['seed'] !== null) { ?>
                             <form method="post" action="<?php echo escape($pin); ?>" style="display:inline;"
                                   onsubmit="return <?php echo $post_js; ?>(this, true);">
                                 <?php generateFormToken('pr_reference'); ?>
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
+                                <input type="hidden" name="region" value="<?php echo (int)$row['region']; ?>" />
                                 <input type="hidden" name="action" value="unpin" />
+                                <?php if ($can_seed_pin) { ?>
+                                <input type="hidden" name="file_checksum" value="<?php echo escape($checksum); ?>" />
+                                <input type="hidden" name="bbox" value="<?php echo escape(json_encode($bag_boxes[(int)$row['region']] ?? [])); ?>" />
+                                <?php } ?>
                                 <?php if ($in_modal) { ?>
                                 <input type="hidden" name="modal" value="true" />
                                 <?php } ?>
@@ -494,32 +513,7 @@ function HookProduct_recognitionViewCustompanels()
                                 <button type="submit"><?php echo escape($lang['product_recognition_find_other']); ?></button>
                             </form>
                             <span class="pr-bag-ui" data-region="<?php echo (int)$row['region']; ?>">
-                            <?php if (empty($row['fallback']) && $bag_live && !$is_bad) {
-                                $bag_here = $bag_panel[(int)$row['region']] ?? ['seed' => null, 'match' => null];
-                                # The seed form posts $bag_pre (see above); the picker's colorway select keeps the photo-level default Apply always had.
-                                ?>
-                            <form method="post" action="<?php echo escape($bag_tag); ?>" class="pr-bag-tag"
-                                  style="display:inline;"
-                                  onsubmit="return <?php echo $post_js; ?>(this, true);">
-                                <?php generateFormToken('pr_bag_tag'); ?>
-                                <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
-                                <input type="hidden" name="region" value="<?php echo (int)$row['region']; ?>" />
-                                <input type="hidden" name="file_checksum" value="<?php echo escape($checksum); ?>" />
-                                <input type="hidden" name="bbox" value="<?php echo escape(json_encode($bag_boxes[(int)$row['region']] ?? [])); ?>" />
-                                <input type="hidden" name="model_text"
-                                       id="<?php echo escape($picker_id); ?>-bag-model"
-                                       <?php echo $region_count > 1 ? 'data-keep-seed="1"' : ''; ?>
-                                       value="<?php echo escape($bag_pre['model_text']); ?>" />
-                                <input type="hidden" name="colorway_text"
-                                       id="<?php echo escape($picker_id); ?>-bag-colorway"
-                                       value="<?php echo escape($bag_pre['colorway_text']); ?>" />
-                                <?php if ($in_modal) { ?>
-                                <input type="hidden" name="modal" value="true" />
-                                <?php } ?>
-                                <button type="submit" title="<?php echo escape($lang['product_recognition_bag_save_help']); ?>">
-                                    <?php echo escape($lang['product_recognition_bag_save']); ?>
-                                </button>
-                            </form>
+                            <?php if (empty($row['fallback']) && $bag_live && !$is_bad) { ?>
                             <?php if ($bag_here['seed'] !== null) { ?>
                             <div><?php echo escape(sprintf($lang['product_recognition_bag_is_seed'],
                                 $bag_here['seed']['product'], $bag_here['seed']['colorway'])); ?></div>
@@ -969,11 +963,17 @@ function HookProduct_recognitionViewCustompanels()
                     return;
                 }
                 var pickerId = hidden.id.replace(/-pin-model$/, '');
-                var picker = document.querySelector('#' + pickerId + ' [name=model_text]');
-                if (picker && picker.value) {
-                    hidden.value = picker.value;
+                var picker = document.getElementById(pickerId);
+                var model = picker ? picker.querySelector('[name=model_text]') : null;
+                if (model && (!hidden.hasAttribute('data-keep-seed') || model.value !== model.getAttribute('data-initial'))) {
+                    hidden.value = model.value;
                 }
-            });
+                var color = document.querySelector('select[name=colorway_text][form="' + pickerId + '"]');
+                var colorHidden = form.querySelector('[name=colorway_text]');
+                if (color && colorHidden && (!hidden.hasAttribute('data-keep-seed') || color.value !== color.getAttribute('data-initial'))) {
+                    colorHidden.value = color.value;
+                }
+            }, true);
         });
     })();
     </script>
@@ -1208,7 +1208,7 @@ function HookProduct_recognitionViewCustompanels()
                         cutBox = r.bbox;
                         form.querySelector('[name=bbox]').value = JSON.stringify(r.bbox);
                         // The seed form of this cutout posts the box it was drawn with: keep it on the new box.
-                        panel.querySelectorAll('.pr-bag-ui[data-region="' + region + '"] form.pr-bag-tag input[name=bbox], form.pr-row-delete-form[data-region="' + region + '"] input[name=bbox]').forEach(function (el) {
+                        panel.querySelectorAll('form.pr-pin[data-region="' + region + '"] input[name=bbox], form.pr-row-delete-form[data-region="' + region + '"] input[name=bbox]').forEach(function (el) {
                             el.value = JSON.stringify(r.bbox);
                         });
                         if (r.detected && r.detected.model_name) {

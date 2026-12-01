@@ -85,15 +85,19 @@ if ($action !== '' && enforcePostRequest(false)) {
         if ($resource <= 0 || !get_edit_access($resource)) {
             $status = 'denied';
         } else {
-            $status = 'seed_' . pr_bag_save_tag(
-                $resource,
-                (int)getval('region', 0),
-                trim((string)getval('model_text', '')),
-                trim((string)getval('colorway_text', '')),
-                (int)$userref,
-                (string)getval('file_checksum', ''),
-                (string)getval('bbox', '')
-            );
+            $pin_region = (int)getval('region', 0);
+            $pin_model = trim((string)getval('model_text', ''));
+            $pin_cw = trim((string)getval('colorway_text', ''));
+            $pin_cs = (string)getval('file_checksum', '');
+            $pin_box = (string)getval('bbox', '');
+            $leaves = pr_leaf_models();
+            $pin_node = pr_bind_catalog_model($pin_model, $leaves);
+            $pin_res = $pin_node !== null ? pr_operator_pin($resource, (int)$pin_node, (int)$userref, $pin_region) : 'none';
+            if ($pin_cw !== '' && $pin_cs !== '' && $pin_box !== '' && pr_bag_enabled()) {
+                $status = 'seed_' . pr_bag_save_tag($resource, $pin_region, $pin_model, $pin_cw, (int)$userref, $pin_cs, $pin_box);
+            } else {
+                $status = $pin_res === 'pinned' ? 'accepted' : ($pin_res === 'none' ? 'none' : 'failed');
+            }
         }
     } elseif ($action === 'cutout_bad') {
         if ($resource <= 0 || !get_edit_access($resource)) {
@@ -352,9 +356,7 @@ if (isset($review_notices[$review_status]) && isset($lang[$review_notices[$revie
                 <option value=""><?php echo escape($lang["product_recognition_pick_colorway"]); ?></option>
             </select>
             <button type="submit" name="action" value="catalog_apply"><?php echo escape($lang["product_recognition_apply"]); ?></button>
-            <?php if ($can_seed_here) { ?>
-            <button type="submit" name="action" value="bag_save"><?php echo escape($lang["product_recognition_bag_save"]); ?></button>
-            <?php } ?>
+            <button type="submit" name="action" value="bag_save" title="<?php echo escape($lang["product_recognition_bag_save_help"]); ?>"><?php echo escape($lang["product_recognition_pin"]); ?></button>
         </form>
             <?php
         }
