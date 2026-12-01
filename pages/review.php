@@ -96,7 +96,13 @@ if ($action !== '' && enforcePostRequest(false)) {
             if ($pin_cw !== '' && $pin_cs !== '' && $pin_box !== '' && pr_bag_enabled()) {
                 $status = 'seed_' . pr_bag_save_tag($resource, $pin_region, $pin_model, $pin_cw, (int)$userref, $pin_cs, $pin_box);
             } else {
-                $status = $pin_res === 'pinned' ? 'accepted' : ($pin_res === 'none' ? 'none' : 'failed');
+                $pin_map = [
+                    'pinned' => 'ref_pinned',
+                    'kept' => 'ref_kept',
+                    'need_cutout' => 'ref_need_cutout',
+                    'none' => 'ref_need_model',
+                ];
+                $status = $pin_map[$pin_res] ?? 'ref_failed';
             }
         }
     } elseif ($action === 'cutout_bad') {
@@ -198,6 +204,11 @@ $review_notices = [
     'seed_need_cutout' => 'product_recognition_bag_need_cutout',
     'seed_bad_cutout' => 'product_recognition_bag_bad_cutout',
     'seed_failed' => 'product_recognition_review_failed',
+    'ref_pinned' => 'product_recognition_ref_pinned_ok',
+    'ref_kept' => 'product_recognition_ref_kept',
+    'ref_need_cutout' => 'product_recognition_ref_need_cutout',
+    'ref_need_model' => 'product_recognition_ref_need_model',
+    'ref_failed' => 'product_recognition_ref_failed',
     'cutout_deleted' => 'product_recognition_recut_deleted',
     'cutout_changed' => 'product_recognition_recut_changed',
 ];
@@ -259,6 +270,17 @@ if (isset($review_notices[$review_status]) && isset($lang[$review_notices[$revie
             if ($r0['region_index'] !== null && isset($res_boxes[(int)$r0['region_index']]) && !in_array((int)$r0['region_index'], $res_bad, true)) {
                 $first_region = (int)$r0['region_index'];
                 break;
+            }
+        }
+        if ($first_region === null) {
+            $live_idxs = [];
+            foreach ($res_boxes as $idx => $b) {
+                if (!in_array((int)$idx, $res_bad, true)) {
+                    $live_idxs[] = (int)$idx;
+                }
+            }
+            if (count($live_idxs) === 1) {
+                $first_region = $live_idxs[0];
             }
         }
         $preview = get_resource_path($resource_ref, false, 'thm', false, 'jpg', true);

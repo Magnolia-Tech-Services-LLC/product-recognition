@@ -89,7 +89,6 @@ function HookProduct_recognitionViewCustompanels()
     $apply = $baseurl . '/plugins/product_recognition/pages/apply.php';
     $pin = $baseurl . '/plugins/product_recognition/pages/pin.php';
     $find = $baseurl . '/plugins/product_recognition/pages/find.php';
-    $bag_tag = $baseurl . '/plugins/product_recognition/pages/bag_tag.php';
     # The seed form and the match buttons only for a photo that is live (not deleted, not pending): its
     # cutouts are then known to pr_bag_current_cutouts, which leaves any other state out.
     $bag_cuts = ($can_decide && pr_bag_enabled()) ? (pr_bag_current_cutouts([(int)$ref])[(int)$ref] ?? null) : null;
@@ -465,7 +464,7 @@ function HookProduct_recognitionViewCustompanels()
                             </form>
                             <?php } ?>
                             <?php if ($ref_status === 'pinned' || $bag_here['seed'] !== null) { ?>
-                            <form method="post" action="<?php echo escape($pin); ?>" style="display:inline;"
+                            <form method="post" action="<?php echo escape($pin); ?>" class="pr-unpin" data-region="<?php echo (int)$row['region']; ?>" style="display:inline;"
                                   onsubmit="return <?php echo $post_js; ?>(this, true);">
                                 <?php generateFormToken('pr_reference'); ?>
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
@@ -933,29 +932,6 @@ function HookProduct_recognitionViewCustompanels()
         });
         // Capture phase: the form's inline onsubmit serializes at once, and it was registered
         // first, so a bubble listener would copy the pickers after the post had gone out.
-        document.querySelectorAll('form.pr-bag-tag').forEach(function (form) {
-            form.addEventListener('submit', function () {
-                var hidden = form.querySelector('[name=model_text]');
-                if (!hidden || !hidden.id) {
-                    return;
-                }
-                var pickerId = hidden.id.replace(/-bag-model$/, '');
-                var picker = document.getElementById(pickerId);
-                var model = picker ? picker.querySelector('[name=model_text]') : null;
-                // An empty model means the facets match no product. Post it empty (need_product)
-                // rather than falling back to the detected product.
-                // The picker's own model is the detected one (the Apply default). The form keeps its seed/detected value
-                // unless the person changed the facets, which moves the picker's model away from where it started.
-                if (model && (!hidden.hasAttribute('data-keep-seed') || model.value !== model.getAttribute('data-initial'))) {
-                    hidden.value = model.value;
-                }
-                var color = document.querySelector('select[name=colorway_text][form="' + pickerId + '"]');
-                var colorHidden = form.querySelector('[name=colorway_text]');
-                if (color && colorHidden && (!hidden.hasAttribute('data-keep-seed') || color.value !== color.getAttribute('data-initial'))) {
-                    colorHidden.value = color.value;
-                }
-            }, true);
-        });
         document.querySelectorAll('form.pr-pin').forEach(function (form) {
             form.addEventListener('submit', function () {
                 var hidden = form.querySelector('[name=model_text]');
@@ -1208,7 +1184,7 @@ function HookProduct_recognitionViewCustompanels()
                         cutBox = r.bbox;
                         form.querySelector('[name=bbox]').value = JSON.stringify(r.bbox);
                         // The seed form of this cutout posts the box it was drawn with: keep it on the new box.
-                        panel.querySelectorAll('form.pr-pin[data-region="' + region + '"] input[name=bbox], form.pr-row-delete-form[data-region="' + region + '"] input[name=bbox]').forEach(function (el) {
+                        panel.querySelectorAll('form.pr-pin[data-region="' + region + '"] input[name=bbox], form.pr-unpin[data-region="' + region + '"] input[name=bbox], form.pr-row-delete-form[data-region="' + region + '"] input[name=bbox]').forEach(function (el) {
                             el.value = JSON.stringify(r.bbox);
                         });
                         if (r.detected && r.detected.model_name) {
