@@ -4,8 +4,9 @@
  *
  * Every decision is in product_recognition_bag_gates.php (pure, self-checked). This file loads
  * the facts those functions need, asks the service for raw scores (POST /match_bags), and
- * records what they decide. The only code here that writes tags to a photo is a person's Accept
- * (pr_bag_accept_match); the nightly pass only opens suggestions.
+ * records what they decide. The only code here that writes tags to a photo is pr_bag_accept_match: a
+ * person's Accept, or the nightly pass when product_recognition_bag_auto_apply is on and the safety
+ * report passes (#37). --undo-bag-matches takes back what the pass wrote (pr_bag_undo_matches).
  *
  * Tables: product_bag_tag (a person's answer for one cutout, the only seeds),
  * product_cutout_feature (DINOv2 vector + Lab histogram per cutout), product_bag_match (what the
@@ -128,8 +129,52 @@ function pr_region_ensure_unique_key(): string
 }
 
 /**
- * What every CLI writing mode runs first: create missing tables, then make sure the UNIQUE keys are
- * there. A problem is kept for pr_bag_disabled_reason() ('setup'), so the mode stops with the message.
+ * Columns of pr_bag_added_columns() that an existing table lacks, as table.column. A table not created yet is skipped.
+ *
+ * @return list<string>
+ */
+function pr_bag_missing_columns(): array
+{
+    $out = [];
+    foreach (pr_bag_added_columns() as $table => $columns) {
+        $have = array_map(static fn(array $r): string => strtolower((string)$r['COLUMN_NAME']), ps_query(
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
+            ['s', $table]
+        ));
+        if ($have === []) {
+            continue;
+        }
+        foreach (array_keys($columns) as $name) {
+            if (!in_array($name, $have, true)) {
+                $out[] = $table . '.' . $name;
+            }
+        }
+    }
+    return $out;
+}
+
+/**
+ * Add the columns that came after a table first shipped (pr_bag_added_columns), on a table created
+ * before them. CREATE TABLE IF NOT EXISTS never adds a column, and the plugin never runs
+ * check_db_structs(). CLI only; web paths never name these columns.
+ *
+ * @return string '' when every column is there, else why a writing run must not go on
+ */
+function pr_bag_ensure_columns(): string
+{
+    $defs = pr_bag_added_columns();
+    foreach (pr_bag_missing_columns() as $missing) {
+        [$table, $name] = explode('.', $missing, 2);
+        ps_query("ALTER TABLE $table ADD COLUMN $name " . $defs[$table][$name]);
+    }
+    $left = pr_bag_missing_columns();
+    return $left === [] ? '' : 'missing column(s) ' . implode(', ', $left) . ' could not be added';
+}
+
+/**
+ * What every CLI writing mode runs first: create missing tables, then make sure the UNIQUE keys and the
+ * later columns are there. A problem is kept for pr_bag_disabled_reason() ('setup'), so the mode stops
+ * with the message.
  */
 function pr_bag_prepare_tables(): void
 {
@@ -137,7 +182,14 @@ function pr_bag_prepare_tables(): void
         return;
     }
     pr_bag_ensure_tables();
-    $GLOBALS['pr_bag_setup_problem'] = pr_bag_tables_exist() ? pr_bag_ensure_unique_keys() : '';
+    $problem = '';
+    if (pr_bag_tables_exist()) {
+        $problem = pr_bag_ensure_unique_keys();
+        if ($problem === '') {
+            $problem = pr_bag_ensure_columns();
+        }
+    }
+    $GLOBALS['pr_bag_setup_problem'] = $problem;
 }
 
 /** Why matching cannot run: 'colorway_field' (not set up), 'tables' (not created yet), 'setup' (a table is not usable), or '' (it can). */
@@ -832,12 +884,15 @@ class PrBagRowMissing extends RuntimeException
  * @param string $what for the log
  * @param string $sql a SELECT that matches the final row exactly, with ? marks
  * @param array<int,mixed> $params ps_query parameters
+ * @return list<array<string,mixed>> the rows found
  */
-function pr_bag_require_row(string $what, string $sql, array $params): void
+function pr_bag_require_row(string $what, string $sql, array $params): array
 {
-    if (ps_query($sql, $params) === []) {
+    $rows = ps_query($sql, $params);
+    if ($rows === []) {
         throw new PrBagRowMissing($what . ' is not there before commit');
     }
+    return $rows;
 }
 
 /**
@@ -933,21 +988,23 @@ function pr_bag_half_applied(): array
 
 /**
  * Applied matches whose seed has since been re-answered (another Product or Colorway). Nothing
- * takes their tags back; --bag-match lists them for a person to look at.
+ * takes their tags back on its own; --bag-match lists them for a person to look at, and one the pass wrote
+ * unattended can be taken back with --undo-bag-matches --match=N.
  *
- * @return list<array{match:int,resource:int,seed_ref:int}>
+ * @return list<array{match:int,resource:int,seed_ref:int,unattended:bool}>
  */
 function pr_bag_applied_from_changed_seeds(): array
 {
     $out = [];
     foreach (ps_query(
-        "SELECT m.ref, m.resource, m.seed_ref FROM product_bag_match m
+        "SELECT m.ref, m.resource, m.seed_ref, m.decided_by FROM product_bag_match m
            JOIN product_bag_tag t ON t.ref = m.seed_ref
           WHERE m.state = 'applied'
             AND (m.colorway_node <> t.colorway_node OR (m.name_node IS NOT NULL AND m.name_node <> t.name_node))
           ORDER BY m.ref"
     ) as $r) {
-        $out[] = ['match' => (int)$r['ref'], 'resource' => (int)$r['resource'], 'seed_ref' => (int)$r['seed_ref']];
+        $out[] = ['match' => (int)$r['ref'], 'resource' => (int)$r['resource'], 'seed_ref' => (int)$r['seed_ref'],
+                  'unattended' => $r['decided_by'] !== null && (int)$r['decided_by'] === 0];
     }
     return $out;
 }
@@ -1033,6 +1090,7 @@ function pr_bag_load_seeds(?array $cfg = null): array
     $features = pr_bag_current_features($rows, $cutouts, 'pr_bag_mask_mtime');
     $products = pr_leaf_models();
     $colorways = pr_field_leaves((int)($GLOBALS['product_recognition_colorway_field'] ?? 0));
+    $auto = pr_bag_auto_written($resources);
     $usable = [];
     $ignored = [];
     $bound = [];
@@ -1042,7 +1100,8 @@ function pr_bag_load_seeds(?array $cfg = null): array
         $now = $cutouts[$resource] ?? null;
         $bound_at = $now === null || (string)$tag['file_checksum'] !== $now['file_checksum'] ? null : pr_bag_bind_row($tag, $now);
         $feature_key = $bound_at === null ? null : $resource . ':' . $bound_at;
-        $seen = pr_bag_seed_reason($tag, $now, $feature_key === null ? null : ($features[$feature_key] ?? null), $products, $colorways);
+        $seen = pr_bag_seed_reason($tag, $now, $feature_key === null ? null : ($features[$feature_key] ?? null), $products, $colorways,
+                                   $auto[$resource] ?? []);
         $reason = $seen['reason'];
         $region = $seen['region'];
         if ($reason !== '') {
@@ -1078,7 +1137,31 @@ function pr_bag_seed_reason_now(array $tag): string
                          ['i', $resource]);
         $feature = pr_bag_current_features($rows, [$resource => $now], 'pr_bag_mask_mtime')[$resource . ':' . $region] ?? null;
     }
-    return pr_bag_seed_reason($tag, $now, $feature, pr_leaf_models(), pr_field_leaves((int)($GLOBALS['product_recognition_colorway_field'] ?? 0)))['reason'];
+    return pr_bag_seed_reason($tag, $now, $feature, pr_leaf_models(), pr_field_leaves((int)($GLOBALS['product_recognition_colorway_field'] ?? 0)),
+                              pr_bag_auto_written([$resource])[$resource] ?? [])['reason'];
+}
+
+/**
+ * Applied matches the nightly pass wrote unattended (decided_by 0; a person's Accept always has a user),
+ * by resource. pr_bag_seed_reason ignores a seed that only repeats one of them on its cutout. Reads no
+ * column added after the tables first shipped, so a web request can call it.
+ *
+ * @param list<int> $resources
+ * @return array<int,list<array<string,mixed>>>
+ */
+function pr_bag_auto_written(array $resources): array
+{
+    $out = [];
+    foreach (array_chunk(array_values(array_unique($resources)), 500) as $chunk) {
+        foreach (ps_query(
+            "SELECT resource, region_index, file_checksum, bbox, name_node, colorway_node FROM product_bag_match
+              WHERE state = 'applied' AND decided_by = 0 AND resource IN (" . pr_bag_marks($chunk) . ")",
+            pr_bag_int_params($chunk)
+        ) as $row) {
+            $out[(int)$row['resource']][] = $row;
+        }
+    }
+    return $out;
 }
 
 /**
@@ -1279,7 +1362,8 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
 {
     $stats = ['seeds' => 0, 'ignored_seeds' => [], 'competitors' => 0, 'considered' => 0, 'opened' => 0,
               'updated' => 0, 'closed' => 0, 'blocked' => 0, 'stale' => 0, 'missing_features' => 0, 'unverified_features' => 0, 'failed_writes' => 0, 'check_failed' => 0, 'missing_candidates' => 0,
-              'service_down' => false, 'service_problem' => '', 'disabled' => false];
+              'service_down' => false, 'service_problem' => '', 'disabled' => false,
+              'auto' => 'off', 'auto_reasons' => [], 'auto_run' => '', 'auto_applied' => 0, 'auto_not_applied' => 0];
     pr_bag_arm_exceptions();
     if (!$dry_run) {
         pr_bag_prepare_tables();
@@ -1337,6 +1421,26 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
     }
     $stats['competitors'] = count($competitors);
     $candidates = pr_bag_build_candidates($seeds, $competitors);
+    # Automatic writing (#37): only with the setting on and tonight's safety report on the reviewed bags passing.
+    # Asked here, after this run's own competitor pool was accepted (a pool refused over the cap returned above).
+    $report = null;
+    if ($cfg['auto_apply']) {
+        $report = pr_bag_report(static function (array $row): void {
+        });
+        pr_bag_arm_exceptions();
+    }
+    $stats['auto'] = pr_bag_auto_permit($cfg, $report);
+    if ($report !== null && $stats['auto'] !== '') {
+        $stats['auto_reasons'] = $report['error'] !== null ? [(string)$report['error']] : (array)$report['verdict']['reasons'];
+        pr_bag_log('bag match auto-apply refused: ' . implode('; ', $stats['auto_reasons']));
+    }
+    $auto_run = '';
+    $withheld = [];
+    if ($stats['auto'] === '') {
+        $auto_run = gmdate('YmdHis') . '-' . bin2hex(random_bytes(3));
+        $stats['auto_run'] = $auto_run;
+        $withheld = pr_nodes_withheld_from_auto_apply();
+    }
     # A seed still waiting for its features will be usable soon: what was found from it stays open.
     $pending_seeds = [];
     foreach ($loaded['ignored'] as $i) {
@@ -1348,7 +1452,8 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
     # Stored decisions follow the cutout (file checksum + box), not its old index. A row that no
     # longer binds to a current cutout suppresses nothing.
     $cols = 'ref, resource, region_index, file_checksum, bbox, name_node, colorway_node, seed_ref, state';
-    $decided = ps_query("SELECT $cols FROM product_bag_match WHERE state IN ('rejected','applied','open')");
+    # An undone match is never suggested or written again, like a rejected one.
+    $decided = ps_query("SELECT $cols FROM product_bag_match WHERE state IN ('rejected','undone','applied','open')");
     $current = pr_bag_current_cutouts(array_values(array_unique(array_map(static fn(array $r): int => (int)$r['resource'], $decided))));
     $rejected = [];
     $applied = [];
@@ -1455,7 +1560,24 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
             }
             # A row is opened only after pr_bag_pre_write on the database as it is then, not on what
             # this run read at its start.
-            pr_bag_enact($decision, $q, $dry_run, $stats);
+            $held = pr_bag_enact($decision, $q, $dry_run, $stats);
+            $m = $decision['match'];
+            if ($stats['auto'] !== '' || $m === null || $decision['blocked'] !== '' || !in_array($decision['action'], ['insert', 'update'], true)
+                || !pr_bag_auto_write_ok($m, $states[$q['resource']], (int)($seeds[$m['seed_ref']]['product'] ?? 0), $cfg, $withheld)) {
+                continue;
+            }
+            if ($dry_run) {
+                $stats['auto_applied']++;      # would be written; the Accept's own check is not run in a dry run
+                continue;
+            }
+            if ($held <= 0) {
+                continue;
+            }
+            # After the open row's transaction has committed: Accept takes the photo's lock and checks again.
+            $ignored_identity = false;
+            $written = pr_bag_accept_match($held, 0, $ignored_identity, $auto_run, $cfg, $withheld);
+            pr_bag_arm_exceptions();
+            $stats[$written === 'applied' ? 'auto_applied' : 'auto_not_applied']++;
         }
     }
     # An open row for a cutout that has no features any more (re-cut, deleted) is closed by the
@@ -1476,15 +1598,16 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
 
 /**
  * Carry out one pr_bag_decide() result. This only opens, updates or closes suggestions; it never
- * writes a tag to a photo.
+ * writes a tag to a photo (the caller may then hand the open row to pr_bag_accept_match).
  *
  * @param array<string,mixed> $stats
+ * @return int the open row this left for the cutout (inserted or updated), 0 when none
  */
-function pr_bag_enact(array $decision, array $query, bool $dry_run, array &$stats): void
+function pr_bag_enact(array $decision, array $query, bool $dry_run, array &$stats): int
 {
     $action = $decision['action'];
     if ($action === 'none') {
-        return;
+        return 0;
     }
     if ($action === 'close') {
         $stats['closed']++;
@@ -1492,7 +1615,7 @@ function pr_bag_enact(array $decision, array $query, bool $dry_run, array &$stat
             ps_query("UPDATE product_bag_match SET state = 'superseded', decided_at = NOW() WHERE ref = ? AND state = 'open'",
                      ['i', $decision['open_ref']]);
         }
-        return;
+        return 0;
     }
     $m = $decision['match'];
     if ($decision['blocked'] !== '') {
@@ -1504,7 +1627,7 @@ function pr_bag_enact(array $decision, array $query, bool $dry_run, array &$stat
             ps_query("UPDATE product_bag_match SET similarity = ?, margin = ?, same_shoot = ? WHERE ref = ? AND state = 'open'",
                      ['d', $m['similarity'], 'd', $m['margin'], 'i', $m['same_shoot'] ? 1 : 0, 'i', $decision['open_ref']]);
         }
-        return;
+        return $dry_run ? 0 : (int)$decision['open_ref'];
     }
     $bbox = (string)ps_value('SELECT bbox AS value FROM product_cutout_feature WHERE resource = ? AND region_index = ?',
                              ['i', $query['resource'], 'i', $query['region_index']], '');
@@ -1519,7 +1642,7 @@ function pr_bag_enact(array $decision, array $query, bool $dry_run, array &$stat
         } else {
             $stats['opened']++;
         }
-        return;
+        return 0;
     }
     # Under the photo's lock, so an Accept for this cutout cannot land between the check and the
     # insert and leave an open suggestion for a cutout that is already answered.
@@ -1532,7 +1655,7 @@ function pr_bag_enact(array $decision, array $query, bool $dry_run, array &$stat
             # gone: what the scores said is no longer true. failed: the check could not be made (a mask cannot be
             # read, the photo or Product is not usable now). Either way open nothing; the next night asks again.
             $stats[$status === 'gone' ? 'stale' : 'check_failed']++;
-            return;
+            return 0;
         }
         if ($decision['open_ref'] > 0) {
             ps_query("UPDATE product_bag_match SET state = 'superseded', decided_at = NOW() WHERE ref = ? AND state = 'open'",
@@ -1546,20 +1669,21 @@ function pr_bag_enact(array $decision, array $query, bool $dry_run, array &$stat
              'i', $m['seed_ref'], 'i', $m['name_node'], 'i', $m['colorway_node'], 'd', $m['similarity'],
              'd', $m['margin'], 'i', $m['same_shoot'] ? 1 : 0]
         );
-        pr_bag_require_row('open match for resource ' . $query['resource'] . ' cutout ' . $query['region_index'],
-            "SELECT ref FROM product_bag_match WHERE resource = ? AND file_checksum = ? AND region_index = ? AND seed_ref = ? AND colorway_node = ? AND state = 'open'",
+        $opened = pr_bag_require_row('open match for resource ' . $query['resource'] . ' cutout ' . $query['region_index'],
+            "SELECT ref FROM product_bag_match WHERE resource = ? AND file_checksum = ? AND region_index = ? AND seed_ref = ? AND colorway_node = ? AND state = 'open' ORDER BY ref DESC",
             ['i', $query['resource'], 's', $query['checksum'], 'i', $query['region_index'], 'i', $m['seed_ref'], 'i', $m['colorway_node']]);
     } catch (PrBagRowMissing $e) {
         db_rollback_transaction('pr_bag_open');
         pr_bag_log('bag match not opened: ' . $e->getMessage());
         $stats['failed_writes']++;
-        return;
+        return 0;
     } catch (Throwable $e) {
         db_rollback_transaction('pr_bag_open');
         throw $e;
     }
     db_end_transaction('pr_bag_open');
     $stats['opened']++;
+    return (int)$opened[0]['ref'];
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -1633,7 +1757,7 @@ function pr_bag_pre_write(array $m, bool $locking = false): array
         $tags = ps_query('SELECT ref, resource, region_index, file_checksum, bbox FROM product_bag_tag WHERE resource = ?', ['i', $resource]);
         $own_seed = array_filter(pr_bag_bind_rows($tags, [$resource => $now]), static fn(array $r): bool => $r['bound'] === $bound) !== [];
         $gone = ps_query("SELECT ref, resource, region_index, file_checksum, bbox FROM product_bag_match
-                           WHERE resource = ? AND state = 'rejected' AND colorway_node = ?",
+                           WHERE resource = ? AND state IN ('rejected','undone') AND colorway_node = ?",
                          ['i', $resource, 'i', (int)$m['colorway_node']]);
         $rejected = array_filter(pr_bag_bind_rows($gone, [$resource => $now]), static fn(array $r): bool => $r['bound'] === $bound) !== [];
         $accepted = ps_query("SELECT ref, resource, region_index, file_checksum, bbox FROM product_bag_match
@@ -1693,10 +1817,21 @@ function pr_bag_seed_mask_readable(array $seed): bool
  * existing ones on a photo with several cutouts). That runs outside the transaction and cannot undo or
  * misreport the accepted match: if it fails it is logged and $identity_failed is set for a notice.
  *
+ * The nightly pass calls this too, when automatic writing is on (#37): $auto_run is its run id, $user is 0
+ * and edit access is not asked (there is no person). Under the lock, after pr_bag_pre_write, the match must
+ * still pass its strict gate and pr_bag_auto_ok on the photo as it is now (pr_bag_auto_write_ok), else it
+ * stays open for a person ('blocked'). The claim records the run id with the planned nodes, so a crash
+ * still leaves a row --undo-bag-matches finds. An automatic write fills no identity fields: undo could not
+ * take those back.
+ *
  * @param bool $identity_failed set when the match is applied but its identity fields could not be filled
+ * @param string $auto_run '' for a person's Accept, else the nightly run writing it unattended
+ * @param array<string,mixed>|null $cfg pr_bag_config(), for the automatic gate
+ * @param array<int,true> $withheld products never written unattended
  * @return 'applied'|'blocked'|'gone'|'denied'|'failed'
  */
-function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed = false): string
+function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed = false, string $auto_run = '',
+                             ?array $cfg = null, array $withheld = []): string
 {
     if (!pr_bag_tables_exist()) {
         return 'failed';
@@ -1708,9 +1843,11 @@ function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed =
     }
     $m = $rows[0];
     $resource = (int)$m['resource'];
-    if (!pr_can_edit_resource($resource)) {
+    $auto = $auto_run !== '';
+    if ($auto ? ($user !== 0 || PHP_SAPI !== 'cli') : !pr_can_edit_resource($resource)) {
         return 'denied';
     }
+    $cfg ??= pr_bag_config();
     $name_node = $m['name_node'] === null ? null : (int)$m['name_node'];
     $colorway_node = (int)$m['colorway_node'];
     $cw_field = (int)$GLOBALS['product_recognition_colorway_field'];
@@ -1727,11 +1864,11 @@ function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed =
     # If the request ends in the middle (an exit nothing can catch), the shutdown handler does what the catch
     # below would have done. It is disarmed when this call returns, so it never runs after a normal end.
     $in_flight = false;
-    register_shutdown_function(static function () use (&$in_flight, $match_ref, $resource, &$name_missing, &$colorway_missing): void {
+    register_shutdown_function(static function () use (&$in_flight, $match_ref, $resource, &$name_missing, &$colorway_missing, $auto): void {
         if ($in_flight) {
             $in_flight = false;
             $GLOBALS['use_error_exception'] = true;
-            pr_bag_accept_recover($match_ref, $resource, $name_missing, $colorway_missing);
+            pr_bag_accept_recover($match_ref, $resource, $name_missing, $colorway_missing, $auto);
         }
     });
     try {
@@ -1742,6 +1879,10 @@ function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed =
         pr_bag_lock_photo($resource);
         $arm();
         $check = pr_bag_pre_write($m, true);
+        if ($auto && $check['status'] === 'ok'
+            && !pr_bag_auto_write_ok($m, $check['photo'], (int)$check['seed']['name_node'], $cfg, $withheld)) {
+            $check['status'] = 'blocked';      # fine for a person to accept, not for the pass to write unattended
+        }
         if ($check['status'] !== 'ok') {
             db_rollback_transaction('pr_bag_accept');
             $arm();
@@ -1759,17 +1900,26 @@ function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed =
         $colorway_missing = $plan['add_colorway']
             ? array_values(array_diff(pr_model_nodes_with_ancestors($colorway_node), pr_resource_field_nodes($resource, $cw_field))) : [];
         $arm();
-        ps_query("UPDATE product_bag_match SET state = 'applied', decided_by = ?, decided_at = NULL, name_written = ?, colorway_written = ?
-                   WHERE ref = ? AND state = 'open'",
-                 ['i', $user, 's', pr_bag_ids_csv($name_missing), 's', pr_bag_ids_csv($colorway_missing), 'i', $match_ref]);
+        # A person's Accept names no column added after the tables first shipped (a web request must not, before
+        # the CLI has added them); only the CLI's automatic write records its run.
+        if ($auto) {
+            ps_query("UPDATE product_bag_match SET state = 'applied', decided_by = ?, decided_at = NULL, name_written = ?, colorway_written = ?, auto_run = ?
+                       WHERE ref = ? AND state = 'open'",
+                     ['i', $user, 's', pr_bag_ids_csv($name_missing), 's', pr_bag_ids_csv($colorway_missing), 's', $auto_run, 'i', $match_ref]);
+        } else {
+            ps_query("UPDATE product_bag_match SET state = 'applied', decided_by = ?, decided_at = NULL, name_written = ?, colorway_written = ?
+                       WHERE ref = ? AND state = 'open'",
+                     ['i', $user, 's', pr_bag_ids_csv($name_missing), 's', pr_bag_ids_csv($colorway_missing), 'i', $match_ref]);
+        }
         if (sql_affected_rows() !== 1) {
             db_rollback_transaction('pr_bag_accept');
             $in_flight = false;
             return 'gone';
         }
         $note = sprintf(
-            'Product recognition bag match %d accepted: seed tag %d, similarity %.3f, margin %s, %s',
-            $match_ref, (int)$m['seed_ref'], (float)$m['similarity'],
+            'Product recognition bag match %d %s: seed tag %d, similarity %.3f, margin %s, %s',
+            $match_ref, $auto ? 'auto-applied (run ' . $auto_run . ', undo with --undo-bag-matches --run=' . $auto_run . ')' : 'accepted',
+            (int)$m['seed_ref'], (float)$m['similarity'],
             $m['margin'] === null ? 'n/a' : sprintf('%.3f', (float)$m['margin']),
             $name_node === null ? 'colorway' : 'product+colorway'
         );
@@ -1791,12 +1941,12 @@ function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed =
                  ['i', $match_ref, 'i', $user]);
         if (sql_affected_rows() !== 1) {
             $in_flight = false;
-            return pr_bag_accept_recover($match_ref, $resource, $name_missing, $colorway_missing);
+            return pr_bag_accept_recover($match_ref, $resource, $name_missing, $colorway_missing, $auto);
         }
         $arm();
         db_end_transaction('pr_bag_accept');
         $in_flight = false;
-        if ($name_missing !== [] && $name_node !== null) {
+        if (!$auto && $name_missing !== [] && $name_node !== null) {
             try {
                 pr_write_accept_identity($resource, $name_node, '', pr_stored_region_count($resource) > 1 ? 'add' : 'keep');
             } catch (Throwable $e) {
@@ -1809,7 +1959,7 @@ function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed =
         $in_flight = false;
         $arm();
         pr_bag_log('bag match ' . $match_ref . ' accept failed: ' . $e->getMessage());
-        return pr_bag_accept_recover($match_ref, $resource, $name_missing, $colorway_missing);
+        return pr_bag_accept_recover($match_ref, $resource, $name_missing, $colorway_missing, $auto);
     } finally {
         $in_flight = false;
         if ($had_exception_flag) {
@@ -1827,9 +1977,10 @@ function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed =
  *
  * @param list<int> $name_planned
  * @param list<int> $colorway_planned
+ * @param bool $auto the nightly pass's write: a reopen also clears its run id (CLI only, so the column is there)
  * @return 'applied'|'failed'
  */
-function pr_bag_accept_recover(int $match_ref, int $resource, array $name_planned, array $colorway_planned): string
+function pr_bag_accept_recover(int $match_ref, int $resource, array $name_planned, array $colorway_planned, bool $auto = false): string
 {
     # Every step stands alone: one that fails is logged and the next still runs. The log line comes last, so
     # a failing log write can never leave the row applied with its nodes gone.
@@ -1858,18 +2009,11 @@ function pr_bag_accept_recover(int $match_ref, int $resource, array $name_planne
     # failed statement in autocommit after MySQL rolled the transaction back, so the planned nodes (absent before the
     # claim, planned under the photo's lock) can be on the photo with no claim to say so. The protect set keeps every
     # node another applied match wrote or stands on.
-    $protect = [];
     $others = $step(static fn() => ps_query("SELECT name_node, colorway_node, name_written, colorway_written FROM product_bag_match
                                               WHERE resource = ? AND state = 'applied' AND ref <> ?", ['i', $resource, 'i', $match_ref]));
-    foreach ($others ?? [] as $other) {
-        $protect = array_merge(
-            $protect, pr_bag_csv_ids((string)$other['name_written']), pr_bag_csv_ids((string)$other['colorway_written']),
-            $other['name_node'] === null ? [] : pr_nodes_to_apply((int)$other['name_node']),
-            pr_model_nodes_with_ancestors((int)$other['colorway_node'])
-        );
-    }
+    $protect = $others === null ? null : $step(static fn() => pr_bag_relied_on($others, 'pr_nodes_to_apply', 'pr_model_nodes_with_ancestors'));
     $remove = [];
-    if ($others !== null && $planned !== []) {
+    if ($others !== null && $protect !== null && $planned !== []) {
         $present = $step(static fn() => pr_bag_nodes_on_photo($resource, $planned));
         $remove = $present === null ? [] : pr_bag_recover_plan($planned, $present, $protect)['remove'];
     }
@@ -1878,7 +2022,8 @@ function pr_bag_accept_recover(int $match_ref, int $resource, array $name_planne
         return true;
     }) === true;
     if ($action === 'reopen' && $removed) {
-        $step(static fn() => ps_query("UPDATE product_bag_match SET state = 'open', decided_by = NULL, decided_at = NULL, name_written = '', colorway_written = ''
+        $step(static fn() => ps_query("UPDATE product_bag_match SET state = 'open', decided_by = NULL, decided_at = NULL, name_written = '', colorway_written = ''"
+                                      . ($auto ? ", auto_run = ''" : '') . "
                                         WHERE ref = ? AND state = 'applied' AND decided_at IS NULL", ['i', $match_ref]));
     }
     if ($remove !== [] && $removed) {
@@ -1925,6 +2070,151 @@ function pr_bag_nodes_on_photo(int $resource, array $nodes): array
         }
     }
     return $out;
+}
+
+/**
+ * Leaf nodes on the photo, whatever field they belong to.
+ *
+ * @return list<int>
+ */
+function pr_bag_photo_leaves(int $resource): array
+{
+    return array_map(static fn(array $r): int => (int)$r['node'], ps_query(
+        "SELECT rn.node FROM resource_node rn
+          WHERE rn.resource = ? AND NOT EXISTS (SELECT 1 FROM node ch WHERE ch.parent = rn.node)",
+        ['i', $resource]
+    ));
+}
+
+/**
+ * --undo-bag-matches: take back what the nightly pass wrote unattended (#37). Exactly one selector: a run
+ * ($run, as printed by --bag-match and written in each resource log note), one match ($match), or every
+ * automatic match on one photo ($resource). A match a person accepted is theirs and is never undone.
+ *
+ * Each photo is undone as a set, inside one transaction that starts with the photo's lock (the one Accept
+ * takes): pr_bag_undo_plan decides. A node is removed only when it is on the photo, no live (auto or
+ * accepted) match or seed on the photo still relies on it, and no leaf that stays sits under it. What had to
+ * stay is kept on the undone row (kept_written) and checked again by the next undo on the photo, so undoing
+ * matches one at a time orphans nothing. The match becomes 'undone', which also keeps it from being suggested
+ * or written again. Removals go through delete_resource_nodes and are written to the resource log.
+ *
+ * Half-applied automatic writes (no decision time) are not undone here: --bag-match lists them for a person.
+ *
+ * @return array{matches:int,photos:int,nodes_removed:int,already_gone:int,kept:int,half_applied:list<int>,disabled_reason?:string}
+ */
+function pr_bag_undo_matches(bool $dry_run = false, ?string $run = null, ?int $match = null, ?int $resource = null): array
+{
+    $stats = ['matches' => 0, 'photos' => 0, 'nodes_removed' => 0, 'already_gone' => 0, 'kept' => 0, 'half_applied' => []];
+    pr_bag_arm_exceptions();
+    if (!$dry_run) {
+        pr_bag_prepare_tables();
+    }
+    $reason = pr_bag_disabled_reason();
+    if ($reason !== '') {
+        $stats['disabled_reason'] = $reason;
+        return $stats;
+    }
+    if ($dry_run && pr_bag_missing_columns() !== []) {
+        return $stats;      # the columns come with the first writing run: nothing was written unattended yet
+    }
+    if ((int)($run !== null) + (int)($match !== null) + (int)($resource !== null) !== 1) {
+        throw new InvalidArgumentException('pr_bag_undo_matches needs exactly one of run, match or resource');
+    }
+    $where = "state = 'applied' AND decided_by = 0 AND auto_run <> ''";
+    if ($run !== null) {
+        $where .= ' AND auto_run = ?';
+        $params = ['s', $run];
+    } elseif ($match !== null) {
+        $where .= ' AND ref = ?';
+        $params = ['i', $match];
+    } else {
+        $where .= ' AND resource = ?';
+        $params = ['i', (int)$resource];
+    }
+    $photos = [];
+    foreach (ps_query("SELECT ref, resource, decided_at FROM product_bag_match WHERE $where ORDER BY ref", $params) as $row) {
+        if ($row['decided_at'] === null) {
+            $stats['half_applied'][] = (int)$row['ref'];
+            continue;
+        }
+        $photos[(int)$row['resource']][] = (int)$row['ref'];
+    }
+    foreach ($photos as $res => $refs) {
+        pr_bag_arm_exceptions();
+        if (!$dry_run) {
+            db_begin_transaction('pr_bag_undo');
+        }
+        try {
+            if (!$dry_run) {
+                pr_bag_lock_photo($res);
+            }
+            $lock = $dry_run ? '' : ' FOR UPDATE';
+            # Read again under the lock: only rows still applied and complete are undone now.
+            $rows = ps_query("SELECT * FROM product_bag_match WHERE resource = ? AND state = 'applied'$lock", ['i', $res]);
+            $undoing = [];
+            $live = [];
+            foreach ($rows as $r) {
+                if (in_array((int)$r['ref'], $refs, true) && $r['decided_at'] !== null && (int)$r['decided_by'] === 0 && (string)$r['auto_run'] !== '') {
+                    $undoing[(int)$r['ref']] = array_merge(pr_bag_csv_ids((string)$r['name_written']), pr_bag_csv_ids((string)$r['colorway_written']));
+                } else {
+                    $live[] = $r;
+                }
+            }
+            if ($undoing === []) {
+                if (!$dry_run) {
+                    db_rollback_transaction('pr_bag_undo');
+                }
+                continue;
+            }
+            $owed = [];
+            foreach (ps_query("SELECT ref, kept_written FROM product_bag_match WHERE resource = ? AND state = 'undone' AND kept_written <> ''$lock",
+                              ['i', $res]) as $r) {
+                $owed[(int)$r['ref']] = pr_bag_csv_ids((string)$r['kept_written']);
+            }
+            # What stays relies on: every live applied match (a person's or the pass's), and a person's seeds here.
+            $protect = pr_bag_relied_on($live, 'pr_nodes_to_apply', 'pr_model_nodes_with_ancestors');
+            $checksum = (string)(pr_bag_current_cutouts([$res])[$res]['file_checksum'] ?? '');
+            foreach (ps_query('SELECT name_node, colorway_node FROM product_bag_tag WHERE resource = ? AND file_checksum = ?', ['i', $res, 's', $checksum]) as $tag) {
+                $protect = array_merge($protect, pr_nodes_to_apply((int)$tag['name_node']), pr_model_nodes_with_ancestors((int)$tag['colorway_node']));
+            }
+            $candidates = array_merge([], ...array_values($undoing), ...array_values($owed));
+            $plan = pr_bag_undo_plan($undoing, $owed, $candidates === [] ? [] : pr_bag_nodes_on_photo($res, $candidates), $protect,
+                                     pr_bag_photo_leaves($res), 'pr_model_nodes_with_ancestors');
+            $stats['photos']++;
+            $stats['matches'] += count($undoing);
+            $stats['nodes_removed'] += count($plan['remove']);
+            $stats['already_gone'] += count($plan['already_gone']);
+            $stats['kept'] += count($plan['protected']);
+            if ($dry_run) {
+                continue;
+            }
+            if ($plan['remove'] !== []) {
+                pr_bag_arm_exceptions();
+                delete_resource_nodes($res, $plan['remove'], false);
+                pr_bag_arm_exceptions();
+                resource_log($res, LOG_CODE_EDITED, 0, sprintf('Product recognition bag match %s undone: removed nodes %s%s',
+                    implode(', ', array_keys($undoing)), pr_bag_ids_csv($plan['remove']),
+                    $plan['protected'] === [] ? '' : '; kept ' . pr_bag_ids_csv($plan['protected']) . ' (still relied on)'));
+            }
+            foreach ($undoing as $ref => $unused) {
+                pr_bag_arm_exceptions();
+                ps_query("UPDATE product_bag_match SET state = 'undone', decided_at = NOW(), kept_written = ? WHERE ref = ? AND state = 'applied'",
+                         ['s', pr_bag_ids_csv($plan['kept'][$ref] ?? []), 'i', $ref]);
+            }
+            foreach ($owed as $ref => $unused) {
+                pr_bag_arm_exceptions();
+                ps_query("UPDATE product_bag_match SET kept_written = ? WHERE ref = ? AND state = 'undone'",
+                         ['s', pr_bag_ids_csv($plan['kept'][$ref] ?? []), 'i', $ref]);
+            }
+        } catch (Throwable $e) {
+            if (!$dry_run) {
+                db_rollback_transaction('pr_bag_undo');
+            }
+            throw $e;
+        }
+        db_end_transaction('pr_bag_undo');
+    }
+    return $stats;
 }
 
 # ---------------------------------------------------------------------------------------------

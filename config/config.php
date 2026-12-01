@@ -97,3 +97,10 @@ $product_recognition_bag_batch = 2000;
 # --bag-match-report passes the enable condition only with at least this many held-out
 # hidden-colorway queries that had a margin to test (ones with no margin are counted apart).
 $product_recognition_bag_report_min_hidden = 50;
+# Automatic writing (#37). OFF. When true, the nightly pass writes the strict-gate matches itself
+# (only adds, never replaces; never a never-auto-apply product; no identity fields), and only on a
+# night when `--bag-match-report` on the reviewed bags passes (it is run first; a failing or stopped
+# report means nothing is written). Each write is in the resource log with its run id; take a run
+# back with `product_recognition_cli.php --undo-bag-matches --run=ID`. Tags written this way are
+# never used as seeds. Turn on only with Danny's approval.
+$product_recognition_bag_auto_apply = false;
