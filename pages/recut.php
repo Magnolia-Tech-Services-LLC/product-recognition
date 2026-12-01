@@ -44,11 +44,13 @@ $mask_url = static function (int $index) use ($resource, $checksum, $baseurl): s
     $mask = pr_mask_file($resource, $checksum, $index);
     clearstatcache(true, $mask);
     $mtime = pr_quiet_read(static fn() => filemtime($mask));
+    # mtime has one-second resolution; the size tells two recuts in the same second apart.
+    $stamp = $mtime === false ? (string)time() : $mtime . '-' . (int)pr_quiet_read(static fn() => filesize($mask));
     return generateURL($baseurl . '/plugins/product_recognition/pages/mask.php', [
         'ref' => $resource,
         'i' => $index,
         'c' => substr($checksum, 0, 12),
-        'v' => $mtime === false ? time() : $mtime,
+        'v' => $stamp,
     ]);
 };
 

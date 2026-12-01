@@ -994,7 +994,9 @@ require __DIR__ . '/product_recognition_selfcheck_human_edit.php';
 # NEEDS RESOURCESPACE and WRITES: it recuts cutout 0 of the photo named by PR_SELFCHECK_RESOURCE, lays the
 # automatic result back with pr_commit_regions (what the nightly does), checks the human mask and box are
 # still there, then restores the region row, edit rows and mask files it found. Use a throwaway test photo
-# only, and run it on live only with the owner's go. Unset PR_SELFCHECK_RESOURCE skips it.
+# only (one with no seeds, suggestions or features: the restore covers region row, edit rows and masks, not
+# seed boxes, suggestions or features, which a recut also changes), and run it on live only with the owner's
+# go. Unset PR_SELFCHECK_RESOURCE skips it.
 $pr_he_ref = (int)getenv('PR_SELFCHECK_RESOURCE');
 if ($pr_he_ref <= 0) {
     printf("%-4s %s\n", 'skip', 'human recut round trip (set PR_SELFCHECK_RESOURCE to a throwaway test photo; live only with the owner\'s go)');
