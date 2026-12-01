@@ -94,7 +94,7 @@ function HookProduct_recognitionViewCustompanels()
     $bad_idx = $fix_live ? (pr_cutout_bad_map([(int)$ref])[(int)$ref] ?? []) : [];
     $fix_prompts = [];
     if ($fix_live) {
-        $fix_edits = pr_cutout_edits_load((int)$ref, $checksum);
+        $fix_edits = pr_cutout_edits_load((int)$ref, $checksum, false);
         foreach (pr_cutout_edit_bind($fix_edits, $fix_boxes) as $fix_e => $fix_r) {
             $fix_p = ($fix_edits[$fix_e]['prompt'] ?? null) !== null ? json_decode((string)$fix_edits[$fix_e]['prompt'], true) : null;
             if (is_array($fix_p)) {
@@ -1071,6 +1071,14 @@ function HookProduct_recognitionViewCustompanels()
                         try { return JSON.parse(text); } catch (e) { return {ok: false, error: T.failed}; }
                     }, function () { return {ok: false, error: T.failed}; });
             }
+            var isBad = root.getAttribute('data-bad') === '1';
+            var badge = panel.querySelector('.pr-fix-badge[data-region="' + region + '"]');
+            function syncBad() {
+                if (!badBtn) { return; }
+                badBtn.textContent = isBad ? T.unmark_bad : T.mark_bad;
+                if (badge) { badge.hidden = !isBad; }
+                panel.querySelectorAll('.pr-bag-ui[data-region="' + region + '"]').forEach(function (el) { el.hidden = isBad; });
+            }
             function setBusy(on) {
                 busy = on;
                 goBtn.disabled = on; clearBtn.disabled = on;
@@ -1086,6 +1094,8 @@ function HookProduct_recognitionViewCustompanels()
                     setBusy(false);
                     if (!r.ok) { say(r.error || T.failed, true); return; }
                     if (region >= 0) {
+                        // The server clears a bad mark on a recut: show the cutout as good again.
+                        if (isBad) { isBad = false; syncBad(); }
                         var thumb = panel.querySelector('img[data-pr-thumb="' + region + '"]');
                         if (thumb && r.mask_url) { thumb.src = r.mask_url; }
                         cutBox = r.bbox;
@@ -1103,13 +1113,6 @@ function HookProduct_recognitionViewCustompanels()
             });
 
             if (badBtn) {
-                var isBad = root.getAttribute('data-bad') === '1';
-                var badge = panel.querySelector('.pr-fix-badge[data-region="' + region + '"]');
-                var syncBad = function () {
-                    badBtn.textContent = isBad ? T.unmark_bad : T.mark_bad;
-                    if (badge) { badge.hidden = !isBad; }
-                    panel.querySelectorAll('.pr-bag-ui[data-region="' + region + '"]').forEach(function (el) { el.hidden = isBad; });
-                };
                 syncBad();
                 badBtn.addEventListener('click', function () {
                     setBusy(true);

@@ -220,16 +220,17 @@ function pr_cutout_edit_unlock(int $ref): void
 
 /**
  * Edits of one photo for the file it has now (other checksums are history and never load).
+ * $with_masks false leaves the mask blobs unread (mask_png null): enough to bind edits and read prompts.
  *
  * @return list<array{ref:int,bbox:?array,origin_bbox:?array,prompt:?string,model:string,mask_png:?string,bad:int,user:?int}>
  */
-function pr_cutout_edits_load(int $ref, string $checksum): array
+function pr_cutout_edits_load(int $ref, string $checksum, bool $with_masks = true): array
 {
     if ($checksum === '') {
         return [];
     }
     $rows = ps_query(
-        'SELECT ref, bbox, origin_bbox, prompt, model, mask_png, bad, user
+        'SELECT ref, bbox, origin_bbox, prompt, model, ' . ($with_masks ? 'mask_png' : 'NULL AS mask_png') . ', bad, user
            FROM product_cutout_edit WHERE resource = ? AND file_checksum = ? ORDER BY ref',
         ['i', $ref, 's', $checksum]
     );
