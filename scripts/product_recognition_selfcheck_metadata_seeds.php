@@ -19,10 +19,11 @@ if (!function_exists('pr_check')) {
 include_once dirname(__DIR__) . '/include/product_recognition_metadata_seeds.php';
 
 # --- fixtures -----------------------------------------------------------------------------
-$ms_cw = [1 => 'Matte Black', 2 => 'Cobalt Blue', 3 => 'Mystery', 4 => 'Mystery - Leather', 5 => 'Friar Brown'];
+$ms_cw = [1 => 'Matte Black', 2 => 'Cobalt Blue', 3 => 'Mystery', 4 => 'Mystery - Leather', 5 => 'Friar Brown', 6 => 'JPEG WEB'];
 $ms_leaf = [10 => true, 11 => true, 12 => true];        # 13 is not a leaf model (an ignored label)
 $ms_deps = [
     'colorway_names' => $ms_cw,
+    'catalog_colorways' => pr_metadata_seed_catalog_colorways(['Matte Black', 'Cobalt Blue - Canada Version', 'Friar Brown', 'Mystery', 'Friar Brown/Yellow']),
     'is_leaf_model' => static fn(int $n): bool => isset($ms_leaf[$n]),
     'withheld' => [12 => true],
     'binds' => static fn(int $n, int $c): bool => $c !== 5,        # 5 stands for a colorway the import cannot bind
@@ -44,6 +45,11 @@ pr_check("filter: no Colorway, or two, is out",
          $ms_ids($ms_run([$ms_photo(2, ['colorways' => []]), $ms_photo(3, ['colorways' => [1, 2]])])) === []);
 pr_check("filter: a mystery colorway is out (Mystery, and the Leather one), a normal one stays",
          $ms_ids($ms_run([$ms_photo(4, ['colorways' => [3]]), $ms_photo(5, ['colorways' => [4]]), $ms_photo(6, ['colorways' => [2]])])) === [6]);
+pr_check("filter: a colorway the product catalog does not sell (a Dropbox folder name like JPEG WEB) is out",
+         $ms_ids($ms_run([$ms_photo(40, ['colorways' => [6]]), $ms_photo(41, ['colorways' => [2]])])) === [41]);
+pr_check("catalog colorways: normalised (Canada suffix), mystery and slash values left out",
+         pr_metadata_seed_catalog_colorways(['Cobalt Blue - Canada Version', 'Mystery', 'Friar Brown/Yellow', '', 'Matt Black'])
+         === [pr_fold_label('Cobalt Blue') => true, pr_fold_label('Matte Black') => true]);
 pr_check("filter: no Name, or two, is out",
          $ms_ids($ms_run([$ms_photo(7, ['names' => []]), $ms_photo(8, ['names' => [10, 11]])])) === []);
 pr_check("filter: a Name that is not a leaf model is out",
@@ -62,9 +68,9 @@ pr_check("filter: a photo that already has any seed is out, and an empty file ch
          $ms_ids($ms_run([$ms_photo(20, ['seeded' => true]), $ms_photo(21, ['checksum' => '', 'stamp' => pr_region_stamp('')])])) === []);
 $funnel = $ms_run([$ms_photo(30), $ms_photo(31, ['colorways' => []]), $ms_photo(32, ['colorways' => [3]]), $ms_photo(33, ['names' => [10, 11]]),
                    $ms_photo(34, ['names' => [13]]), $ms_photo(35, ['names' => [12]]), $ms_photo(36, ['colorways' => [5]]),
-                   $ms_photo(37, ['bbox' => '']), $ms_photo(38, ['seeded' => true])]);
+                   $ms_photo(37, ['bbox' => '']), $ms_photo(38, ['seeded' => true]), $ms_photo(39, ['colorways' => [6]])]);
 pr_check("filter: counts are a funnel, each step counted among the survivors of the one before",
-         $funnel['counts'] === array_combine(PR_METADATA_SEED_STEPS, [9, 8, 7, 6, 5, 4, 3, 2, 2, 1]));
+         $funnel['counts'] === array_combine(PR_METADATA_SEED_STEPS, [10, 9, 8, 7, 6, 5, 4, 3, 2, 2, 1]));
 
 # --- seeds the matcher would ignore take no cap slot -------------------------------------
 $ms_auto = [['resource' => 40, 'region_index' => 0, 'file_checksum' => 'sum40', 'bbox' => '[0.1,0.1,0.5,0.9]', 'name_node' => 10, 'colorway_node' => 1]];
