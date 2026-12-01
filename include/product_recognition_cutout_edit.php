@@ -56,16 +56,16 @@ function pr_cutout_edit_iou($a, $b): float
     return $union > 0 ? pr_cutout_edit_inter($a, $b) / $union : 0.0;
 }
 
-/** Intersection over the smaller box's area: 1 when one box sits inside the other. */
-function pr_cutout_edit_contained($a, $b): float
+/** The share of $inner's area that lies inside $outer: 1 when $inner sits wholly inside $outer, whatever $outer's size. */
+function pr_cutout_edit_contained($inner, $outer): float
 {
-    $a = pr_cutout_edit_box($a);
-    $b = pr_cutout_edit_box($b);
-    if ($a === null || $b === null) {
+    $inner = pr_cutout_edit_box($inner);
+    $outer = pr_cutout_edit_box($outer);
+    if ($inner === null || $outer === null) {
         return 0.0;
     }
-    $small = min(pr_cutout_edit_area($a), pr_cutout_edit_area($b));
-    return $small > 0 ? pr_cutout_edit_inter($a, $b) / $small : 0.0;
+    $area = pr_cutout_edit_area($inner);
+    return $area > 0 ? pr_cutout_edit_inter($inner, $outer) / $area : 0.0;
 }
 
 /** An edit that carries a mask is a recut; one without is a bad-only mark. */
@@ -148,7 +148,7 @@ function pr_cutout_edit_overlay(array $boxes, array $pngs, array $edits): array
             if (!pr_cutout_edit_has_mask($edit)) {
                 continue;
             }
-            if (pr_cutout_edit_contained($edit['bbox'] ?? null, $box) >= PR_CUTOUT_EDIT_CONTAIN) {
+            if (pr_cutout_edit_contained($box, $edit['bbox'] ?? null) >= PR_CUTOUT_EDIT_CONTAIN) {
                 $dropped[] = $r;
                 break;
             }

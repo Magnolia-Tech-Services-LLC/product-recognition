@@ -181,7 +181,6 @@ $lang["product_recognition_bag_service_rejected"] = "the service rejected the re
 $lang["product_recognition_bag_service_failed"] = "the service failed (HTTP %d); see its log";
 $lang["product_recognition_bag_pool_too_large"] = 'too many competitor photos can affect the scores (%1$d, the limit is %2$d); the run was stopped and nothing was written';
 $lang["product_recognition_bag_bad_cutout"] = "This cutout is marked bad, so it cannot be a seed or an accepted match. Fix the cutout first.";
-$lang["product_recognition_bag_blocked_bad_cutout"] = "Accept is off: this cutout is marked bad.";
 $lang["product_recognition_recut_busy"] = "service busy, try again";
 $lang["product_recognition_recut_nothing"] = "that prompt found nothing, try a bigger box";
 $lang["product_recognition_recut_no_preview"] = "no preview";

@@ -1021,7 +1021,7 @@ function HookProduct_recognitionViewCustompanels()
                 if (p && addPoint(state, p, 0)) { say(''); draw(); }
             });
             canvas.addEventListener('pointerdown', function (e) {
-                if (e.button !== 0 || busy) { return; }
+                if (e.button !== 0 || e.ctrlKey || busy) { return; }
                 var p = frac(e);
                 if (!p) { return; }
                 drag = {a: p, b: p, x0: e.clientX, y0: e.clientY, moved: false, shift: e.shiftKey};

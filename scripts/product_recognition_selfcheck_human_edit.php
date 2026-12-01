@@ -292,6 +292,12 @@ pr_check('overlay: two edits near one cutout bind one to one; neither is lost',
 $ov = pr_cutout_edit_overlay([$he_A, $he_B], ['AUTO-A', 'AUTO-B'], [$he_edit([0.0, 0.0, 0.5, 1.0], $he_A, HE_HUMAN)]);
 pr_check('overlay: an automatic cutout mostly inside a recut box is dropped (merged bag), the recut stays',
          $ov['dropped'] === [] || in_array(HE_HUMAN, $ov['pngs'], true));
+$ov = pr_cutout_edit_overlay([[0.1, 0.1, 0.9, 0.9]], ['AUTO-BIG'], [$he_edit([0.4, 0.4, 0.5, 0.5], null, HE_HUMAN)]);
+pr_check('overlay: a small added cutout inside a big automatic one does not swallow it; both are kept',
+         $ov['dropped'] === [] && count($ov['boxes']) === 2 && $ov['pngs'][0] === 'AUTO-BIG' && $ov['pngs'][1] === HE_HUMAN);
+$ov = pr_cutout_edit_overlay([[0.42, 0.42, 0.48, 0.48]], ['AUTO-SMALL'], [$he_edit([0.1, 0.1, 0.9, 0.9], null, HE_HUMAN)]);
+pr_check('overlay: an automatic cutout wholly inside a bigger recut box is dropped',
+         $ov['dropped'] === [0] && count($ov['boxes']) === 1 && $ov['pngs'][0] === HE_HUMAN);
 $in = [$he_A, $he_B];
 $in_png = ['AUTO-A', 'AUTO-B'];
 pr_cutout_edit_overlay($in, $in_png, [$he_edit($he_H, $he_A, HE_HUMAN)]);
