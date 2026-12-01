@@ -1065,6 +1065,19 @@ if ($pr_he_ref <= 0) {
     }
 }
 
+# --- Product suggestions menu links (#66) -------------------------------------------------
+include_once dirname(__DIR__) . '/hooks/user_home.php';
+include_once dirname(__DIR__) . '/hooks/team_home.php';
+pr_check('menu links (#66): User menu and Team Centre hooks are defined',
+         function_exists('HookProduct_recognitionUser_homeUser_home_additional_links')
+         && function_exists('HookProduct_recognitionTeam_homeCustomteamfunction'));
+$pr_all_hooks_src = (string)file_get_contents(dirname(__DIR__) . '/hooks/all.php');
+pr_check('menu links (#66): gated on pr_is_configured(), product_recognition_accept and empty($k), returns false, links to review.php',
+         str_contains($pr_all_hooks_src, 'function pr_render_review_menu_link')
+         && str_contains($pr_all_hooks_src, "!pr_is_configured() || !checkperm('product_recognition_accept') || !empty(\$k)")
+         && str_contains($pr_all_hooks_src, '/plugins/product_recognition/pages/review.php')
+         && str_contains($pr_all_hooks_src, 'CentralSpaceLoad(this,true)'));
+
 # --- no live row points at a deleted product node -----------------------------------------
 # The failure this guards is silent by construction: pr_open_suggestions() INNER JOINs `node`,
 # so an orphaned suggestion leaves the review queue without erroring. pr_sync_references() calls

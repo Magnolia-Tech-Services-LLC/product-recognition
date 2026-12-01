@@ -96,3 +96,29 @@ function HookProduct_recognitionAllExtra_checks(): array
     }
     return $out;
 }
+
+/**
+ * Render the Product suggestions navigation tile (User menu and Team Centre).
+ * Visible only to logged-in users with product_recognition_accept when the plugin is configured.
+ * Returns false so other plugins on the same hook continue to render.
+ */
+function pr_render_review_menu_link(): bool
+{
+    global $baseurl, $lang, $k;
+
+    if (!pr_is_configured() || !checkperm('product_recognition_accept') || !empty($k)) {
+        return false;
+    }
+
+    $url = $baseurl . '/plugins/product_recognition/pages/review.php';
+    ?>
+    <li title="<?php echo escape($lang['product_recognition_review_tooltip'] ?? $lang['product_recognition_review']); ?>">
+        <a href="<?php echo escape($url); ?>" onClick="return CentralSpaceLoad(this,true);">
+            <i aria-hidden="true" class="icon-tag"></i>
+            <br /><?php echo escape($lang['product_recognition_review']); ?>
+        </a>
+    </li>
+    <?php
+
+    return false;
+}
