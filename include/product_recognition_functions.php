@@ -2265,6 +2265,85 @@ function pr_can_edit_resource(int $resource): bool
 }
 
 /**
+ * Close open suggestions for a resource cutout after Apply or Pin.
+ * A matching open suggestion is marked 'accepted'; other open suggestions for
+ * the same cutout (or whole-image suggestions on a single-cutout photo) are
+ * marked 'superseded' so accepted/applied items leave the open queue.
+ */
+function pr_close_open_suggestions_for_region(int $resource, ?int $region_index, int $user, ?int $accepted_node = null): void
+{
+    if ($resource <= 0) {
+        return;
+    }
+    $single = pr_stored_region_count($resource) <= 1;
+    if ($region_index !== null && !$single) {
+        $scope_sql = "region_index = ?";
+        $scope_params = ["i", $region_index];
+    } elseif ($region_index !== null) {
+        $scope_sql = "(region_index = ? OR region_index IS NULL)";
+        $scope_params = ["i", $region_index];
+    } else {
+        $scope_sql = "region_index IS NULL";
+        $scope_params = [];
+    }
+    if ($accepted_node !== null && $accepted_node > 0) {
+        ps_query(
+            "UPDATE product_suggestion
+                SET state = 'accepted', decided_by = ?, decided_at = NOW()
+              WHERE resource = ? AND state = 'open' AND model_node = ? AND $scope_sql",
+            array_merge(["i", $user, "i", $resource, "i", $accepted_node], $scope_params)
+        );
+    }
+    ps_query(
+        "UPDATE product_suggestion
+            SET state = 'superseded', decided_by = ?, decided_at = NOW()
+          WHERE resource = ? AND state = 'open' AND $scope_sql",
+        array_merge(["i", $user, "i", $resource], $scope_params)
+    );
+}
+
+/**
+ * Previously accepted and/or rejected suggestions, newest decision first.
+ *
+ * @return list<array<string,mixed>>
+ */
+function pr_decided_suggestions(int $limit = 100, string $state = 'all'): array
+{
+    if ($limit <= 0) {
+        return [];
+    }
+    $states = $state === 'accepted'
+        ? ['accepted']
+        : ($state === 'rejected' ? ['rejected'] : ['accepted', 'rejected']);
+    $ph = ps_param_insert(count($states));
+    $fetch = $limit * 2;
+    $rows = ps_query(
+        "SELECT s.ref, s.resource, s.region_index, s.model_node, n.name AS model_name,
+                s.confidence, s.state, s.decided_at, s.decided_by,
+                u.username AS decided_username, u.fullname AS decided_fullname
+           FROM product_suggestion s
+           JOIN resource r ON r.ref = s.resource AND r.archive = 0
+           JOIN node n ON n.ref = s.model_node
+           LEFT JOIN user u ON u.ref = s.decided_by
+          WHERE s.state IN ($ph)
+          ORDER BY s.decided_at DESC, s.ref DESC
+          LIMIT ?",
+        array_merge(ps_param_fill($states, 's'), ['i', $fetch])
+    );
+    $out = [];
+    foreach ($rows as $row) {
+        if (!pr_can_edit_resource((int)$row['resource'])) {
+            continue;
+        }
+        $out[] = $row;
+        if (count($out) >= $limit) {
+            break;
+        }
+    }
+    return $out;
+}
+
+/**
  * Accept a suggestion: tag the resource, pin it as a reference, close its siblings.
  *
  * The pin records the product explicitly rather than re-deriving it from the resource's tag.
