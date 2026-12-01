@@ -1057,7 +1057,7 @@ pr_check("wiring: file reads on the paths this change adds go through pr_bag_qui
          && substr_count($bag_feat, 'pr_bag_mask_stat(') >= 3);
 pr_check("wiring: saving or importing a seed takes the photo's lock as the first statement of its transaction",
          preg_match('/db_begin_transaction\(.pr_bag_seed.\);\s*try \{\s*pr_bag_lock_photo\(\$resource\);\s*\$saved = pr_bag_store_tag_locked/', $bag_fn('pr_bag_store_tag')) === 1
-         && str_contains($bag_fn('pr_bag_import_tags'), 'pr_bag_store_tag(') && str_contains($bag_fn('pr_bag_import_tags'), 'pr_bag_import_row_shape($row)'));
+         && str_contains($bag_fn('pr_bag_import_tags'), 'pr_bag_store_tag(') && str_contains($bag_fn('pr_bag_import_tags'), 'pr_bag_import_row_shape($row, $metadata_seed)'));
 pr_check("wiring: the match pass closes open rows whose seed is gone or ignored for any reason but features_pending; the pre-write check binds the seed",
          str_contains($bag_fn('pr_bag_run_match'), "!isset(\$seeds[(int)\$r['seed_ref']]) && !isset(\$pending_seeds[(int)\$r['seed_ref']])")
          && str_contains($bag_fn('pr_bag_pre_write'), 'pr_bag_seed_reason_now(') && str_contains($bag_fn('pr_bag_load_seeds'), 'pr_bag_seed_reason('));

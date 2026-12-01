@@ -8,14 +8,25 @@
  * (POST /match_bags); every cutoff and every "may this be written" check is here.
  *
  * Vocabulary:
- *  - seed      a product_bag_tag row: a person's explicit answer for one cutout. Only seeds
- *              are positive matches. Tags a bag match wrote are never seeds.
+ *  - seed      a product_bag_tag row: a person's explicit answer for one cutout (user > 0), or a
+ *              metadata seed (user PR_BAG_METADATA_SEED_USER, from --seed-bag-tags-from-metadata).
+ *              Only seeds are positive matches. Tags a bag match wrote are never seeds.
  *  - competitor a cutout of a photo that has exactly one product, one colorway and one
  *              cutout. It can only lower a margin, never be the match.
  *  - gate      'colorway' (key = colorway, within the query photo's products) or 'pair'
  *              (key = product|colorway, same shoot only).
  *  - photo     ['products' => list<int> leaf ids, 'colorways' => list<int>, 'cutouts' => int]
  */
+
+/**
+ * product_bag_tag.user of a seed made from a photo's own Name and Colorway tags, not by a person
+ * (--seed-bag-tags-from-metadata). A person's seed has user > 0 and an import with no user stores 0,
+ * so -1 tells the set apart and --unseed-metadata-bag-tags removes exactly it. Nothing reads
+ * product_bag_tag.user except the read-back in pr_bag_store_tag, which compares it as an integer
+ * (a NULL would never match it). pr_bag_store_tag also stamps it as decided_by on the open matches it
+ * supersedes, so those carry -1; the unattended-match tests read decided_by = 0 only and are unaffected.
+ */
+const PR_BAG_METADATA_SEED_USER = -1;
 
 /** Tries the feature pass gives one cutout (same file checksum and box) before it leaves it alone. */
 const PR_BAG_MAX_ATTEMPTS = 3;
@@ -1040,9 +1051,10 @@ function pr_bag_import_row_is_object($row): bool
  * Nothing else is looked at before this passes, so a row of the wrong shape is a rejected row, never a notice
  * or a TypeError halfway through a run.
  *
+ * @param bool $metadata_seed the caller is --seed-bag-tags-from-metadata: user may be PR_BAG_METADATA_SEED_USER (an imported file's -1 is rejected)
  * @return string '' when the row has the right shape, else the reason
  */
-function pr_bag_import_row_shape(array $row): string
+function pr_bag_import_row_shape(array $row, bool $metadata_seed = false): string
 {
     $int = static fn($v): bool => (is_int($v) && $v >= 0) || (is_string($v) && preg_match('/^\d+$/', $v) === 1);
     if (!$int($row['resource'] ?? null) || (int)$row['resource'] <= 0) {
@@ -1060,7 +1072,7 @@ function pr_bag_import_row_shape(array $row): string
     if (!is_array($box) || !array_is_list($box) || count($box) !== 4 || count(array_filter($box, static fn($v): bool => is_int($v) || is_float($v))) !== 4) {
         return 'bbox';
     }
-    if (array_key_exists('user', $row) && !$int($row['user'])) {
+    if (array_key_exists('user', $row) && !$int($row['user']) && !($metadata_seed && $row['user'] === PR_BAG_METADATA_SEED_USER)) {
         return 'user';
     }
     return '';
@@ -1074,10 +1086,10 @@ function pr_bag_import_row_shape(array $row): string
  * @param array{file_checksum:string,bboxes:array<int,array<int,float|int>>}|null $current null = no such resource
  * @return array{ok:bool,reason:string}
  */
-function pr_bag_import_check(array $row, ?array $current, ?int $name_node, ?int $colorway_node): array
+function pr_bag_import_check(array $row, ?array $current, ?int $name_node, ?int $colorway_node, bool $metadata_seed = false): array
 {
     $fail = static fn(string $why): array => ['ok' => false, 'reason' => $why];
-    $shape = pr_bag_import_row_shape($row);
+    $shape = pr_bag_import_row_shape($row, $metadata_seed);
     if ($shape !== '') {
         return $fail($shape);
     }

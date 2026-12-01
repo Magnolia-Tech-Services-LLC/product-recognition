@@ -902,15 +902,23 @@ function pr_bag_require_row(string $what, string $sql, array $params): array
  * since a person has now said what it is. When the answer differs from the old one, open
  * matches found from that seed are stale and close too; ones already applied are left alone
  * (--bag-match lists them).
+ *
+ * $insert_only is for the metadata seeds: under the photo's lock, if the resource has any seed already the
+ * call writes nothing and returns false. It never updates a row, so a person's seed cannot be overwritten.
  */
-function pr_bag_store_tag(int $resource, int $region, string $checksum, array $bbox, int $name_node, int $colorway_node, int $user): bool
+function pr_bag_store_tag(int $resource, int $region, string $checksum, array $bbox, int $name_node, int $colorway_node, int $user, bool $insert_only = false): bool
 {
     # One seed per cutout holds under concurrent saves: the photo's lock is the first statement, so a second
     # save waits for the first and then finds its row. A person's save and an import take the same lock.
     db_begin_transaction('pr_bag_seed');
     try {
         pr_bag_lock_photo($resource);
-        $saved = pr_bag_store_tag_locked($resource, $region, $checksum, $bbox, $name_node, $colorway_node, $user);
+        $saved = pr_bag_store_tag_locked($resource, $region, $checksum, $bbox, $name_node, $colorway_node, $user, $insert_only);
+        if (!$saved) {
+            # Insert-only and a seed is already there (a person saved one since the scan): nothing was written.
+            db_rollback_transaction('pr_bag_seed');
+            return false;
+        }
         pr_bag_require_row('seed tag for resource ' . $resource . ' cutout ' . $region,
             'SELECT ref FROM product_bag_tag WHERE resource = ? AND file_checksum = ? AND region_index = ? AND bbox = ? AND name_node = ? AND colorway_node = ? AND user = ?',
             ['i', $resource, 's', $checksum, 'i', $region, 's', json_encode($bbox), 'i', $name_node, 'i', $colorway_node, 'i', $user]);
@@ -926,9 +934,16 @@ function pr_bag_store_tag(int $resource, int $region, string $checksum, array $b
     return $saved;
 }
 
-/** The body of pr_bag_store_tag(), run inside its transaction with the photo locked. */
-function pr_bag_store_tag_locked(int $resource, int $region, string $checksum, array $bbox, int $name_node, int $colorway_node, int $user): bool
+/**
+ * The body of pr_bag_store_tag(), run inside its transaction with the photo locked. Returns false, writing
+ * nothing, when $insert_only and the resource has any seed, or when $user <= 0 (not a person) and the cutout's
+ * seed is a person's (user > 0).
+ */
+function pr_bag_store_tag_locked(int $resource, int $region, string $checksum, array $bbox, int $name_node, int $colorway_node, int $user, bool $insert_only = false): bool
 {
+    if ($insert_only && (int)ps_value('SELECT COUNT(*) AS value FROM product_bag_tag WHERE resource = ?', ['i', $resource], 0) > 0) {
+        return false;
+    }
     $now = pr_bag_current_cutouts([$resource])[$resource] ?? null;
     $boxes = ($now !== null && $now['file_checksum'] === $checksum) ? $now['bboxes'] : [];
     $boxes[$region] = $bbox;
@@ -941,6 +956,11 @@ function pr_bag_store_tag_locked(int $resource, int $region, string $checksum, a
         if ($row['bound'] === $region && $row['newest']) {
             $existing = $row;
         }
+    }
+    if ($existing !== null && $user <= 0 && (int)($existing['user'] ?? 0) > 0) {
+        # A person's seed is replaced only by a person: no automatic writer (an import with no user, the metadata
+        # seeds) relabels it.
+        return false;
     }
     if ($existing !== null) {
         $changed = (int)$existing['name_node'] !== $name_node || (int)$existing['colorway_node'] !== $colorway_node;
@@ -1117,7 +1137,7 @@ function pr_bag_load_seeds(?array $cfg = null): array
         $usable[$ref] = [
             'ref' => $ref, 'resource' => $resource, 'region_index' => (int)$region,
             'checksum' => $now['file_checksum'], 'product' => (int)$tag['name_node'],
-            'colorway' => (int)$tag['colorway_node'], 'shoot' => $shoots[$resource] ?? '',
+            'colorway' => (int)$tag['colorway_node'], 'shoot' => $shoots[$resource] ?? '', 'user' => (int)($tag['user'] ?? 0),
         ];
     }
     return ['usable' => $usable, 'ignored' => $ignored];
@@ -1169,9 +1189,10 @@ function pr_bag_auto_written(array $resources): array
  * A row is taken only if its file and cutout are still what the person saw.
  *
  * @param list<array<string,mixed>> $rows
+ * @param bool $metadata_seed rows may carry user PR_BAG_METADATA_SEED_USER (only --seed-bag-tags-from-metadata passes true)
  * @return array{accepted:int,rejected:list<array{row:int,resource:int,reason:string}>}
  */
-function pr_bag_import_tags(array $rows, bool $dry_run = false): array
+function pr_bag_import_tags(array $rows, bool $dry_run = false, bool $metadata_seed = false): array
 {
     $stats = ['accepted' => 0, 'rejected' => []];
     pr_bag_arm_exceptions();
@@ -1193,7 +1214,7 @@ function pr_bag_import_tags(array $rows, bool $dry_run = false): array
             $stats['rejected'][] = ['row' => (int)$at, 'resource' => 0, 'reason' => 'not_object'];
             continue;
         }
-        $shape = pr_bag_import_row_shape($row);
+        $shape = pr_bag_import_row_shape($row, $metadata_seed);
         if ($shape !== '') {
             $stats['rejected'][] = ['row' => (int)$at, 'resource' => is_scalar($row['resource'] ?? null) ? (int)$row['resource'] : 0, 'reason' => $shape];
             continue;
@@ -1203,7 +1224,7 @@ function pr_bag_import_tags(array $rows, bool $dry_run = false): array
         $bind = pr_product_field_is_flat() ? pr_reference_label($name) : $name;
         $name_node = $name === '' ? null : pr_bind_catalog_model($bind, $leaves);
         $colorway_node = pr_bind_catalog_colorway(trim($row['colorway']), $colorways);
-        $check = pr_bag_import_check($row, $current[$resource] ?? null, $name_node, $colorway_node);
+        $check = pr_bag_import_check($row, $current[$resource] ?? null, $name_node, $colorway_node, $metadata_seed);
         if (!$check['ok']) {
             $stats['rejected'][] = ['row' => (int)$at, 'resource' => $resource, 'reason' => $check['reason']];
             continue;
@@ -1221,14 +1242,14 @@ function pr_bag_import_tags(array $rows, bool $dry_run = false): array
                 $stored = pr_bag_store_tag(
                     $resource, (int)$row['region_index'], $row['file_checksum'],
                     array_map('floatval', $row['bbox']), (int)$name_node, (int)$colorway_node,
-                    (int)($row['user'] ?? 0)
+                    (int)($row['user'] ?? 0), $metadata_seed
                 );
             } catch (Throwable $e) {
                 pr_bag_log('bag import row ' . (int)$at . ' not stored: ' . $e->getMessage());
                 $stored = false;
             }
             if (!$stored) {
-                $stats['rejected'][] = ['row' => (int)$at, 'resource' => $resource, 'reason' => 'store_failed'];
+                $stats['rejected'][] = ['row' => (int)$at, 'resource' => $resource, 'reason' => $metadata_seed ? 'seed_exists_or_store_failed' : 'store_failed'];
                 continue;
             }
         }
@@ -2275,10 +2296,13 @@ function pr_bag_report(callable $on_row): array
     }
     $loaded = pr_bag_load_seeds($cfg);
     $seeds = array_values($loaded['usable']);
-    $out = ['tally' => [], 'seeds' => count($seeds), 'ignored' => $loaded['ignored'], 'error' => null,
+    # Metadata seeds teach the matcher (they stay candidates) but are not ground truth: they are the photo's own
+    # tags, so agreeing with them says nothing about being right. Only a person's seeds are queried and tallied.
+    $judged = array_values(array_filter($seeds, static fn(array $s): bool => (int)$s['user'] !== PR_BAG_METADATA_SEED_USER));
+    $out = ['tally' => [], 'seeds' => count($judged), 'metadata_seeds' => count($seeds) - count($judged), 'ignored' => $loaded['ignored'], 'error' => null,
             'half_applied' => pr_bag_half_applied(), 'verdict' => ['ok' => false, 'reasons' => []]];
-    if (count($seeds) < 2) {
-        $out['error'] = 'fewer than two usable seeds';
+    if (count($judged) < 2) {
+        $out['error'] = 'fewer than two usable seeds from a person';
         $out['verdict'] = pr_bag_report_verdict([], $cfg['report_min_hidden']);
         return $out;
     }
@@ -2299,7 +2323,7 @@ function pr_bag_report(callable $on_row): array
     $modes = ['loo' => false, 'hidden' => true];
     $missing = 0;      # queries or candidates the service had no features for: the numbers below leave them out
     foreach ($modes as $mode => $hide) {
-        foreach (pr_bag_report_chunks($seeds) as $chunk) {
+        foreach (pr_bag_report_chunks($judged) as $chunk) {
             $queries = array_map(static fn(array $s): array => [
                 'resource' => $s['resource'], 'region_index' => $s['region_index'], 'checksum' => $s['checksum'],
                 'shoot' => $s['shoot'], 'products' => [$s['product']], 'hide_colorway' => $hide ? $s['colorway'] : 0,

@@ -4126,3 +4126,4 @@ include_once __DIR__ . '/product_recognition_regions_backfill.php';
 include_once __DIR__ . '/product_recognition_colorway_report.php';
 include_once __DIR__ . '/product_recognition_colorway_color.php';
 include_once __DIR__ . '/product_recognition_bag_match.php';
+include_once __DIR__ . '/product_recognition_metadata_seeds.php';
