@@ -43,6 +43,12 @@ $product_recognition_target_precision = 0.95;
 # resumes rather than restarting.
 $product_recognition_batch = 5900;
 
+# Photos to scan for products per nightly run (#25): studio trim for Ecomm/Studio, /segment for
+# lifestyle. 0 = off. Turning it on is an operator decision: /segment takes about 10 s per
+# lifestyle photo here and shares the torch lock with the DINOv2 embedder, so 2000 is hours.
+# Resumes from a saved position, like the embed batch. Manual: --regions-backfill [--limit=N].
+$product_recognition_regions_nightly = 0;
+
 # Suggestions to raise per cron run.
 $product_recognition_classify_batch = 2000;
 

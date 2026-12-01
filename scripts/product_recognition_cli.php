@@ -17,6 +17,7 @@
  *   php product_recognition_cli.php --colorway-crops [--limit=N]       # cutouts, cached regions only
  *   php product_recognition_cli.php --colorway-color                   # cutout color vs colorway profiles
  *   php product_recognition_cli.php --regions --resource=N [--resource=M ...]
+ *   php product_recognition_cli.php --regions-backfill [--limit=N] [--dry-run]  # photos with no/stale regions; default limit = regions_nightly
  *   php product_recognition_cli.php --migrate-family [--dry-run]
  *   php product_recognition_cli.php --accept-certain [--dry-run]
  *   php product_recognition_cli.php --sheet [--values-file=FILE] [--dry-run]
@@ -565,6 +566,34 @@ switch ($mode) {
         }
         break;
 
+    case '--regions-backfill':
+        $limit = (int)($GLOBALS['product_recognition_regions_nightly'] ?? 0);
+        foreach ($modes as $m) {
+            if (strpos($m, '--limit=') === 0) {
+                if (!preg_match('/^--limit=(\d+)$/', $m, $lm)) {
+                    fwrite(STDERR, "Invalid --limit: use --limit=N (digits)\n");
+                    exit(1);
+                }
+                $limit = (int)$lm[1];
+            }
+        }
+        if ($limit <= 0) {
+            fwrite(STDERR, "--regions-backfill needs --limit=N (the nightly limit is 0, which is off)\n");
+            exit(1);
+        }
+        $stats = $pr_cli_run(fn() => pr_regions_backfill($limit, $dry_run));
+        if ($stats === null) {
+            exit(0);
+        }
+        echo pr_format_regions_backfill_summary($stats) . "\n";
+        if (!$dry_run) {
+            pr_report_regions_backfill($stats);
+        }
+        if ($dry_run) {
+            echo "\nDRY RUN - nothing written.\n";
+        }
+        exit(empty($stats['stopped']) ? 0 : 1);
+
     case '--cutout-features':
         $limit = (int)pr_bag_config()['batch'];
         foreach ($modes as $m) {
@@ -700,6 +729,12 @@ switch ($mode) {
         printf("classify     suggested %d, auto-applied %d, certain %d\n",
                $result['classification']['suggested'], $result['classification']['auto_applied'],
                $result['classification']['certain_accepted']);
+        $regions = $result['regions'] ?? [];
+        if (!empty($regions['error'])) {
+            printf("regions      %s\n", $regions['error']);
+        } elseif (empty($regions['disabled'])) {
+            echo pr_format_regions_backfill_summary($regions) . "\n";
+        }
         $bag_features = $result['bag_features'] ?? [];
         $bag_match = $result['bag_match'] ?? [];
         printf("bag features computed %d (seed cutouts %d), unusable %d, failed %d%s\n", (int)($bag_features['computed'] ?? 0),
@@ -718,7 +753,7 @@ switch ($mode) {
 
     case '--help':
     case '-h':
-        fwrite(STDOUT, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report [--values-file=FILE] [--dry-run]\n");
+        fwrite(STDOUT, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--regions-backfill|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report [--values-file=FILE] [--dry-run]\n");
         break;
 
     case '--sheet':
@@ -776,6 +811,6 @@ switch ($mode) {
 
     default:
         fwrite(STDERR, "Unknown mode: $mode\n");
-        fwrite(STDERR, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report [--values-file=FILE] [--dry-run]\n");
+        fwrite(STDERR, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--regions-backfill|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report [--values-file=FILE] [--dry-run]\n");
         exit(1);
 }

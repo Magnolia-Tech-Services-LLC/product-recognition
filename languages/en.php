@@ -35,6 +35,8 @@ $lang["product_recognition_setup_batch"] = "Embed batch size (cron)";
 $lang["product_recognition_setup_batch_help"] = "Resources to embed per nightly run. Default 5900, sized for about 30 minutes.";
 $lang["product_recognition_setup_classify_batch"] = "Classify batch size (cron)";
 $lang["product_recognition_setup_classify_batch_help"] = "Suggestions to raise per nightly run. Default 2000.";
+$lang["product_recognition_setup_regions_nightly"] = "Region scan per night (0 = off)";
+$lang["product_recognition_setup_regions_nightly_help"] = "Photos to scan for products per nightly run. Default 0 (off). Lifestyle photos take about 10 seconds each on the segment service, which shares the GPU with the embedder.";
 $lang["product_recognition_setup_catalog_title_match"] = "Catalog PDF title contains (empty = no auto-discovery)";
 $lang["product_recognition_setup_catalog_title_match_help"] = "Substring of a PDF title used to find the SKU sheet. Empty means --catalog needs --resource=N.";
 $lang["product_recognition_setup_pages"] = "Operator pages";

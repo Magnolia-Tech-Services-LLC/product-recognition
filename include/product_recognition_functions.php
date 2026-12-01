@@ -2420,13 +2420,13 @@ function pr_with_lock(callable $fn): array
  */
 function pr_run_all(): array
 {
-    global $product_recognition_batch, $product_recognition_classify_batch;
+    global $product_recognition_batch, $product_recognition_classify_batch, $product_recognition_regions_nightly;
 
     if (!pr_is_configured()) {
         return ["unconfigured" => true];
     }
 
-    $out = pr_with_lock(function () use ($product_recognition_batch, $product_recognition_classify_batch) {
+    $out = pr_with_lock(function () use ($product_recognition_batch, $product_recognition_classify_batch, $product_recognition_regions_nightly) {
         # Sheet and studio are head-start stages. A throw there (DB error, a rethrown
         # pr_sheet_replace) must not cost the night its references, backfill, and classify.
         try {
@@ -2457,13 +2457,32 @@ function pr_run_all(): array
         pr_report_backfill_slice($backfill);
         $calibration = pr_calibrate();
         $classification = pr_classify((int)$product_recognition_classify_batch);
+        # Region pass (#25): off unless the operator sets a per-night limit. /segment is ~10 s per lifestyle
+        # photo and shares the torch lock with DINOv2, so the limit is a deliberate time budget. Runs before
+        # the bag stage so new cutouts get features the same night. A throw must not cost the night the rest.
+        $regions = ['disabled' => true];
+        if ((int)$product_recognition_regions_nightly > 0) {
+            try {
+                $problem = pr_region_ensure_unique_key();
+                if ($problem !== '') {
+                    $regions = ['error' => $problem];
+                    logScript("product_recognition: regions pass skipped: $problem");
+                } else {
+                    $regions = pr_regions_backfill((int)$product_recognition_regions_nightly);
+                    pr_report_regions_backfill($regions);
+                }
+            } catch (Throwable $e) {
+                $regions = ['error' => 'regions pass threw: ' . $e->getMessage()];
+                logScript('product_recognition: ' . $regions['error']);
+            }
+        }
         # Tag-one-bag matching runs after classify so a Name classify just wrote counts. Each
         # part has its own try/catch inside; a throw here must not cost the night its results.
         # The earlier stages are done. Record the run now, and keep their numbers where the log has them,
         # so a bag stage that still ends the process (an exit no try/catch sees) costs the night neither.
         set_sysvar('product_recognition_last_run', (string)time());
         $earlier = ['sheet' => $sheet, 'studio' => $studio, 'references' => $references, 'backfill' => $backfill,
-                    'calibration' => $calibration, 'classification' => $classification];
+                    'calibration' => $calibration, 'classification' => $classification, 'regions' => $regions];
         $bag_finished = false;
         register_shutdown_function(static function () use (&$bag_finished, $earlier): void {
             if (!$bag_finished) {
@@ -2488,6 +2507,7 @@ function pr_run_all(): array
             'backfill' => $backfill,
             'calibration' => $calibration,
             'classification' => $classification,
+            'regions' => $regions,
             'bag_features' => $bag['features'],
             'bag_match' => $bag['match'],
         ];
@@ -3947,6 +3967,7 @@ function pr_picker_preselect(string $model_name, string $colorway, array $catalo
 }
 
 include_once __DIR__ . '/product_recognition_view.php';
+include_once __DIR__ . '/product_recognition_regions_backfill.php';
 include_once __DIR__ . '/product_recognition_colorway_report.php';
 include_once __DIR__ . '/product_recognition_colorway_color.php';
 include_once __DIR__ . '/product_recognition_bag_match.php';
