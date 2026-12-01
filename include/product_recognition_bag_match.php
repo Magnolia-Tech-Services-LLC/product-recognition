@@ -1110,8 +1110,46 @@ function pr_bag_save_tag(int $resource, int $region, string $model_text, string 
     if (!$alpha) {
         return 'need_cutout';
     }
-    return pr_bag_store_tag($resource, $region, $current['file_checksum'], $current['bboxes'][$region], $name_node, $colorway_node, $user)
-        ? 'saved' : 'failed';
+    if (!pr_bag_store_tag($resource, $region, $current['file_checksum'], $current['bboxes'][$region], $name_node, $colorway_node, $user)) {
+        return 'failed';
+    }
+    pr_bag_apply_seed_metadata($resource, $name_node, $colorway_node, $model_text, count($current['bboxes']));
+    return 'saved';
+}
+
+/**
+ * Add-only metadata sync when a person clicks "Save as seed bag": fills missing Product Name,
+ * Colorway, and empty identity fields on the photo without ever overwriting an existing value
+ * on a single-bag photo. On multi-bag photos it adds beside existing tags.
+ */
+function pr_bag_apply_seed_metadata(int $resource, int $name_node, int $colorway_node, string $model_text, int $region_count): void
+{
+    $multi = $region_count > 1;
+    $existing_model = pr_resource_model_nodes($resource);
+    $existing_leaves = pr_resource_model_leaves($resource);
+    if ($multi || $existing_leaves === []) {
+        $missing_name = array_values(array_diff(pr_nodes_to_apply($name_node), $existing_model));
+        if ($missing_name !== []) {
+            add_resource_nodes($resource, $missing_name, false, false);
+            resource_log($resource, LOG_CODE_EDITED, pr_product_field(), sprintf('Product recognition seed bag: added product node %d', $name_node));
+            try {
+                pr_write_accept_identity($resource, $name_node, $model_text, $multi ? 'add' : 'keep');
+            } catch (Throwable $e) {
+                pr_bag_log('seed bag saved on resource ' . $resource . ', but identity fields were not filled: ' . $e->getMessage());
+            }
+        }
+    }
+    $cw_field = (int)($GLOBALS['product_recognition_colorway_field'] ?? 0);
+    if ($cw_field > 0) {
+        $existing_cw = pr_resource_field_nodes($resource, $cw_field);
+        if ($multi || $existing_cw === []) {
+            $missing_cw = array_values(array_diff(pr_model_nodes_with_ancestors($colorway_node), $existing_cw));
+            if ($missing_cw !== []) {
+                add_resource_nodes($resource, $missing_cw, false, false);
+                resource_log($resource, LOG_CODE_EDITED, $cw_field, sprintf('Product recognition seed bag: added colorway node %d', $colorway_node));
+            }
+        }
+    }
 }
 
 /**

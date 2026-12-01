@@ -909,9 +909,10 @@ pr_check("wiring: opening a suggestion takes the photo's lock, checks pr_bag_pre
          && str_contains($bag_fn('pr_bag_pre_write'), "state = 'applied' AND ref <> ?"));
 pr_check("wiring: the end of a run closes open rows for cutouts accepted meanwhile, read again at that point",
          preg_match('/pr_bag_answered_cutouts\(\).*?isset\(\$answered\[\$cut_key\]\)/s', $bag_fn('pr_bag_run_match')) === 1);
-pr_check("wiring: tags are written only by Accept (a person's, or the pass's under the automatic gate); one add_resource_nodes caller; no seed save in apply.php",
-         substr_count($bag_src('include/product_recognition_bag_match.php'), 'add_resource_nodes(') === 2
+pr_check("wiring: tags are written only by Accept or Save as seed bag (add-only); no seed save in apply.php",
+         substr_count($bag_src('include/product_recognition_bag_match.php'), 'add_resource_nodes(') === 4
          && substr_count($bag_accept, 'add_resource_nodes(') === 2
+         && substr_count($bag_fn('pr_bag_apply_seed_metadata'), 'add_resource_nodes(') === 2
          && !str_contains($bag_src('include/product_recognition_bag_match.php'), 'pr_bag_apply_match')
          && !str_contains($bag_src('config/config.php'), 'bag_colorway_auto_apply') && !str_contains($bag_src('config/config.php'), 'bag_product_auto_apply')
          && !str_contains($bag_src('pages/apply.php'), 'pr_bag_save_tag'));
@@ -1127,6 +1128,11 @@ pr_check("language: every product_recognition_bag_* key the screens use is in la
          $bag_missing === [] && count($bag_used) > 10);
 $bag_ui = array_filter($bag_lang, static fn($v, $k): bool => str_starts_with((string)$k, 'product_recognition_bag_') && is_string($v) && str_contains($v, "\u{2014}"), ARRAY_FILTER_USE_BOTH);
 pr_check("language: no em dash in the bag strings", $bag_ui === []);
+pr_check("wiring: pr_bag_save_tag applies add-only metadata via pr_bag_apply_seed_metadata() without removing existing nodes",
+         str_contains($bag_fn('pr_bag_save_tag'), 'pr_bag_apply_seed_metadata(')
+         && str_contains($bag_fn('pr_bag_apply_seed_metadata'), 'add_resource_nodes(')
+         && !str_contains($bag_fn('pr_bag_apply_seed_metadata'), 'pr_remove_other_field_nodes(')
+         && !str_contains($bag_fn('pr_bag_apply_seed_metadata'), 'delete_resource_nodes('));
 
 if (isset($argv[0]) && realpath($argv[0]) === __FILE__) {
     echo "\nall checks passed\n";
