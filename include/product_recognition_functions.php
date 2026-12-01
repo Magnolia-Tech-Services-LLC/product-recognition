@@ -2912,8 +2912,8 @@ function pr_sync_catalog(bool $dry_run = false, ?int $resource = null): array
  * row's text. The rules are in pr_catalog_plan_from_sheet(). New rows get source_resource 0,
  * which pages/catalog.php reads as "no resource".
  *
- * `planned` lists the Colorway and Collaboration leaves the node sync would create for the
- * added rows, so a --dry-run can be read before a live run. Model leaves are not created for
+ * `planned` lists the Collaboration leaves the node sync would create for the added rows and the
+ * colorways left unbound (never created), so a --dry-run can be read before a live run. Model leaves are not created for
  * sheet rows: `planned['model']` lists any added model that is known only from the catalog.
  *
  * @return array stats, as pr_sync_catalog() plus skipped (reason => count), filled, added_skus, planned
@@ -2923,7 +2923,7 @@ function pr_sync_catalog_from_sheet(string $values_file, bool $dry_run = false):
     $fetch = pr_sheet_rows_from_file($values_file);
     $out = ['source' => 0, 'parsed' => 0, 'added' => 0, 'updated' => 0, 'unchanged' => 0,
             'filled' => 0, 'sections' => [], 'skipped' => [], 'added_skus' => [],
-            'planned' => ['colorway' => [], 'collab' => [], 'model' => []], 'error' => $fetch['error']];
+            'planned' => ['colorway_unbound' => [], 'collab' => [], 'model' => []], 'error' => $fetch['error']];
     if ($fetch['error'] === null) {
         $out['error'] = pr_sheet_pull_refused(0, $fetch['sellable'], true);
     }
@@ -2975,16 +2975,21 @@ function pr_sync_catalog_from_sheet(string $values_file, bool $dry_run = false):
         pr_catalog_apply_rows($plan['add'], 0, false,
             ['section', 'product', 'model_text', 'colorway_text', 'category', 'family', 'status']);
     }
-    $out = pr_catalog_finish($out, $dry_run);
+    $out = pr_catalog_finish($out, $dry_run, false);   # the sheet import never creates a Colorway leaf
     return $out;
 }
 
 /**
- * Leaves pr_sync_catalog_nodes() would create because of these added rows.
+ * What the sheet import would add that has no Colorway or Collaboration leaf yet.
+ *
+ * The sheet import never creates a Colorway leaf, so there is no colorway "would create" list:
+ * `colorway_unbound` is colorway => SKUs for colorways that bind to no existing leaf (after the
+ * Canada suffix and the aliases), left unbound until a person adds the leaf. Mystery bags are
+ * not listed. Collaboration and Model are as before.
  *
  * @param array<string,array<string,string>> $added
  * @param array<int,string> $model_leaves
- * @return array{colorway:list<string>,collab:list<string>,model:list<string>}
+ * @return array{colorway_unbound:array<string,list<string>>,collab:list<string>,model:list<string>}
  */
 function pr_catalog_planned_leaves(array $added, array $model_leaves): array
 {
@@ -2994,12 +2999,12 @@ function pr_catalog_planned_leaves(array $added, array $model_leaves): array
     $collab_field = pr_collaboration_field();
     $colorways = $cw_field > 0 ? pr_field_leaves($cw_field) : [];
     $collabs = $collab_field > 0 ? pr_field_leaves($collab_field) : [];
-    $planned = ['colorway' => [], 'collab' => [], 'model' => []];
-    foreach ($added as $row) {
+    $planned = ['collab' => [], 'model' => []];
+    $cw_by_sku = [];
+    foreach ($added as $sku => $row) {
         $class = pr_classify_sheet_color((string)$row['colorway_text'], (string)$row['product']);
-        if ($cw_field > 0 && $class['colorway'] !== ''
-            && pr_unique_folded_node($class['colorway'], $colorways) === null) {
-            $planned['colorway'][pr_fold_label($class['colorway'])] = pr_sheet_display_name($class['colorway']);
+        if ($cw_field > 0 && $class['colorway'] !== '') {
+            $cw_by_sku[(string)$sku] = $class['colorway'];
         }
         if ($collab_field > 0 && $class['collab'] !== ''
             && pr_unique_folded_node($class['collab'], $collabs) === null) {
@@ -3014,14 +3019,15 @@ function pr_catalog_planned_leaves(array $added, array $model_leaves): array
         sort($names);
         $planned[$kind] = $names;
     }
+    $planned['colorway_unbound'] = pr_catalog_unbound_colorways($cw_by_sku, $colorways);
     return $planned;
 }
 
 /** Section tallies and the node sync, shared by both catalog sources. */
-function pr_catalog_finish(array $stats, bool $dry_run): array
+function pr_catalog_finish(array $stats, bool $dry_run, bool $create_colorways = true): array
 {
     ksort($stats['sections']);
-    $node_stats = pr_sync_catalog_nodes($dry_run);
+    $node_stats = pr_sync_catalog_nodes($dry_run, $create_colorways);
     foreach ($node_stats as $key => $value) {
         $stats['nodes_' . $key] = $value;
     }
@@ -3229,9 +3235,12 @@ function pr_ensure_field_leaf(int $field, string $name, array &$leaves, bool $dr
  * Upsert Model / Colorway / Collaboration nodes from product_catalog rows.
  * Does not tag resources — vocabulary only.
  *
+ * `$create_colorways` false (the sheet import) leaves the Colorway field alone; Model and
+ * Collaboration leaves are handled the same either way.
+ *
  * @return array<string,int>
  */
-function pr_sync_catalog_nodes(bool $dry_run = false): array
+function pr_sync_catalog_nodes(bool $dry_run = false, bool $create_colorways = true): array
 {
     global $product_recognition_colorway_field;
 
@@ -3241,7 +3250,7 @@ function pr_sync_catalog_nodes(bool $dry_run = false): array
         'collab_exists' => 0, 'collab_created' => 0, 'collab_skipped' => 0,
     ];
     $model_field = pr_product_field();
-    $cw_field = (int)($product_recognition_colorway_field ?? 0);
+    $cw_field = $create_colorways ? (int)($product_recognition_colorway_field ?? 0) : 0;
     $collab_field = pr_collaboration_field();
     if ($model_field <= 0 && $cw_field <= 0 && $collab_field <= 0) {
         return $stats;
@@ -3287,11 +3296,13 @@ function pr_sync_catalog_nodes(bool $dry_run = false): array
             (string)$row['colorway_text'],
             (string)$row['product']
         );
-        if ($class['colorway'] !== '' && $cw_field > 0) {
-            $fold = pr_fold_label($class['colorway']);
+        # Normalise as binding does (Canada suffix, aliases); a mystery bag gets no leaf.
+        $cw_name = $class['colorway'] === '' ? null : pr_sheet_colorway_lookup_name($class['colorway']);
+        if ($cw_name !== null && $cw_name !== '' && $cw_field > 0) {
+            $fold = pr_fold_label($cw_name);
             if (!isset($seen_cw[$fold])) {
                 $seen_cw[$fold] = true;
-                [, $action] = pr_ensure_field_leaf($cw_field, $class['colorway'], $colorways, $dry_run);
+                [, $action] = pr_ensure_field_leaf($cw_field, $cw_name, $colorways, $dry_run);
                 $stats['colorway_' . $action]++;
             }
         } elseif ($cw_field > 0 && (string)$row['colorway_text'] !== '') {
@@ -3312,24 +3323,6 @@ function pr_sync_catalog_nodes(bool $dry_run = false): array
     }
 
     return $stats;
-}
-
-/**
- * Unique folded-name match against a node-id => name map. Zero or two hits is unbound.
- */
-function pr_unique_folded_node(string $text, array $nodes): ?int
-{
-    $want = pr_fold_label($text);
-    if ($want === '') {
-        return null;
-    }
-    $hits = [];
-    foreach ($nodes as $id => $name) {
-        if (pr_fold_label((string)$name) === $want) {
-            $hits[] = (int)$id;
-        }
-    }
-    return count($hits) === 1 ? $hits[0] : null;
 }
 
 /**
@@ -3428,13 +3421,15 @@ function pr_bind_catalog_model(string $model_text, array $leaves): ?int
 
 /**
  * Slash colorways (`Friar Brown/Yellow`) stay unbound — a person picks `Friar Brown`.
+ * Sheet spellings are normalised first (pr_sheet_colorway_lookup_name): mystery bags never bind.
  */
 function pr_bind_catalog_colorway(string $colorway_text, array $leaves): ?int
 {
     if (str_contains($colorway_text, '/')) {
         return null;
     }
-    return pr_unique_folded_node($colorway_text, $leaves);
+    $name = pr_sheet_colorway_lookup_name($colorway_text);   # Canada suffix, aliases, mystery bags
+    return $name === null ? null : pr_unique_folded_node($name, $leaves);
 }
 
 /**

@@ -96,3 +96,39 @@ $edge = pr_catalog_plan_from_sheet([$row('R1', 'RANGER - Black'), $row('R2', 'LO
 pr_check("'RANGER - Black' with no Ranger anywhere is skipped as an unknown model; no separator is its own reason",
          $edge['skipped'] === ['no separator' => 1, 'unknown model' => 1] && array_keys($edge['add']) === ['R3']
          && $edge['add']['R3']['model_text'] === 'LOMA');
+
+# Colorway binding for the sheet import: normalise, bind to an existing leaf or to none, never create.
+$cw_leaves = [1 => 'Matte Black', 2 => 'Mossy Oak Bottomland', 3 => 'Friars', 4 => 'Black', 5 => 'Heather Gray'];
+$cw_bound = static fn(string $text): ?int => ($n = pr_sheet_colorway_lookup_name($text)) === null
+    ? null : pr_unique_folded_node($n, $cw_leaves);
+pr_check("Canada suffix is stripped, any case: the Canada row binds where the plain name binds",
+         $cw_bound('Matte Black - Canada Version') === 1 && $cw_bound('Heather Gray - CANADA VERSION') === 5
+         && $cw_bound('black - canada version') === 4 && $cw_bound('Black') === 4);
+pr_check("aliases: Matt Black, Mossy Oak Original Bottomland, Friars Brown, Friars - Blink 182",
+         $cw_bound('Matt Black') === 1 && $cw_bound('Mossy Oak Original Bottomland') === 2
+         && $cw_bound('Friars Brown') === 3 && $cw_bound('Friars - Blink 182') === 3);
+pr_check("an alias and the Canada suffix combine (Matt Black - Canada Version)",
+         $cw_bound('Matt Black - Canada Version') === 1);
+pr_check("mystery bags (Mystery, Mystery - Leather, the Mistery typo) bind to no leaf, even if one is named Mystery",
+         pr_sheet_colorway_lookup_name('Mystery') === null && pr_sheet_colorway_lookup_name('Mystery - Leather') === null
+         && pr_sheet_colorway_lookup_name('Mistery - Leather') === null
+         && pr_unique_folded_node((string)pr_sheet_colorway_lookup_name('Mystery'), [9 => 'Mystery']) === null);
+pr_check("aliases live in one function and point at one spelling each",
+         count(pr_sheet_colorway_aliases()) === 4 && pr_sheet_colorway_lookup_name('Navy') === 'Navy');
+
+$cw_by_sku = [
+    'BAG601-CB-MB' => 'Matt Black', 'BAG601-CB-MB-CV' => 'Matte Black - Canada Version',
+    'BAG401-FBR' => 'Friars Brown', 'BAG100-MSY-L' => 'Mistery - Leather', 'BAG700-MSY' => 'Mystery',
+    'BAG101-BM-BLK' => 'Bob Marley - Black', 'BAG129' => 'Friar Brown/Yellow', 'BAG1' => '',
+    'BAG2-CV' => 'Bob Marley - Black - Canada Version', 'BAG2' => 'Bob Marley - Black',
+];
+$cw_unbound = pr_catalog_unbound_colorways($cw_by_sku, $cw_leaves);
+pr_check("an unknown colorway is listed with its SKUs; bound, aliased, mystery, slash and empty ones are not",
+         array_keys($cw_unbound) === ['Bob Marley - Black', 'Bob Marley - Black - Canada Version']
+         && $cw_unbound['Bob Marley - Black'] === ['BAG101-BM-BLK', 'BAG2']);
+pr_check("no colorway leaf is ever created: the sheet import calls the node sync with colorways off, and the planner makes no leaf",
+         $cw_leaves === [1 => 'Matte Black', 2 => 'Mossy Oak Bottomland', 3 => 'Friars', 4 => 'Black', 5 => 'Heather Gray']
+         && str_contains((string)file_get_contents(dirname(__DIR__) . '/include/product_recognition_functions.php'),
+                         'pr_catalog_finish($out, $dry_run, false)')
+         && !str_contains((string)file_get_contents(dirname(__DIR__) . '/include/product_recognition_functions.php'),
+                          "\$planned['colorway']"));
