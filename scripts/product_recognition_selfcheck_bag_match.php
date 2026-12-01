@@ -826,7 +826,8 @@ pr_check("wiring: U1 on a multi-cutout photo the seed form and the picker's colo
          preg_match('/\\$bag_pre = \\$pre;\\s*if \\(\\$region_count > 1 && \\$bag_live.*?\\$bag_seed_here/s', $bag_src('hooks/view.php')) === 1
          && !str_contains($bag_src('hooks/view.php'), '$shown_model')
          && str_contains($bag_src('hooks/view.php'), "pr_identity_for_reference_label((string)\$row['model_name'])")
-         && preg_match('/class="pr-picker".*?name="model_text"\\s+value="<\\?php echo escape\\(\\(string\\)\\$row\\[.model_name.\\]\\)/s', $bag_src('hooks/view.php')) === 1
+         && str_contains($bag_src('hooks/view.php'), "\$row_model_text = (\$row['name_resolved'] ?? true) ? (string)\$row['model_name'] : '';")
+         && preg_match('/class="pr-picker".*?name="model_text"\\s+value="<\\?php echo escape\\(\\$row_model_text\\)/s', $bag_src('hooks/view.php')) === 1
          && str_contains($bag_src('hooks/view.php'), "data-keep-seed") && str_contains($bag_src('hooks/view.php'), "getAttribute('data-initial')"));
 $bag_view_src = $bag_src('hooks/view.php');
 pr_check("wiring: the picker's colorway select keeps the photo-level default (detected or empty) that Apply posts; the seed form's own hidden colorway takes the picker's value only when the person changed it",
