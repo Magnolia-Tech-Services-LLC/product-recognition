@@ -109,6 +109,7 @@ $lang["product_recognition_apply_model"] = "Catalog model applied.";
 $lang["product_recognition_apply_colorway"] = "Colorway updated.";
 $lang["product_recognition_apply_collab"] = "Collaboration added.";
 $lang["product_recognition_apply_family_applied"] = "Family saved. Colorway or collaboration updated.";
+$lang["product_recognition_apply_nomatch"] = "No product matches that family and sub-class. Nothing was changed. Choose another sub-class.";
 $lang["product_recognition_apply_family"] = "Family saved. No Name was chosen.";
 $lang["product_recognition_apply_kept"] = "No change. Choose a different product, colorway, or collaboration.";
 $lang["product_recognition_apply_none"] = "Nothing to apply (choose a catalog model, colorway, or collaboration).";

@@ -437,6 +437,22 @@ $pr_ident_src = (string)file_get_contents(dirname(__DIR__) . '/include/product_r
 pr_check("stale Name: removal runs only in replace mode and is logged",
          str_contains($pr_ident_src, "\$mode === 'replace' ? pr_remove_foreign_names(")
          && str_contains($pr_ident_src, 'family-only apply %s removed Name %s'));
+# Review round 3 (#5).
+$pr_find_base = pr_find_field_plan('Ryder', PR_BASE_SUBCLASS, '', '', '');
+$pr_find_family = pr_find_field_plan('Ryder', '', '', '', '');
+pr_check("find with Base model searches the exact base Name; family-only does not",
+         $pr_find_base['modelkeyword'] === 'Ryder' && $pr_find_family['modelkeyword'] === '');
+$pr_view_rows_src = (string)file_get_contents(dirname(__DIR__) . '/include/product_recognition_view.php');
+pr_check("unresolved vote: the row carries name_resolved and the panel posts a blank Name for it",
+         str_contains($pr_view_rows_src, "'name_resolved' => \$name_resolved,")
+         && str_contains($pr_view_src, '$row_model_text = ($row[\'name_resolved\'] ?? true)')
+         && !str_contains($pr_view_src, 'value="<?php echo escape((string)$row[\'model_name\']); ?>"'));
+pr_check("foreign Name removal uses the Name field and only a lone Name",
+         str_contains($pr_ident_src, "pr_field_ref_by_name('modelkeyword');\n    if (\$name_field <= 0)")
+         && str_contains($pr_ident_src, 'count($current) !== 1'));
+pr_check("apply rejects a chosen sub-class with no matching Name",
+         str_contains($pr_apply_src, '"pr_apply" => "nomatch"')
+         && str_contains($pr_apply_src, 'getval("subclass", "")'));
 pr_check("backfill log keeps the pre-wrap cursor and names an empty slice",
          $pr_started !== false
          && $pr_wrap !== false

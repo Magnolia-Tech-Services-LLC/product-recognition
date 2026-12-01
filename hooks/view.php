@@ -81,6 +81,7 @@ function HookProduct_recognitionViewCustompanels()
                 'collab' => 'product_recognition_apply_collab',
                 'family' => 'product_recognition_apply_family',
                 'family_applied' => 'product_recognition_apply_family_applied',
+                'nomatch' => 'product_recognition_apply_nomatch',
                 'kept' => 'product_recognition_apply_kept',
                 'none' => 'product_recognition_apply_none',
                 'multi' => 'product_recognition_apply_multi',
@@ -191,8 +192,10 @@ function HookProduct_recognitionViewCustompanels()
                         } else {
                             $thumb_url = get_resource_path((int)$ref, false, 'pre', false, 'jpg');
                         }
+                        # Unresolved: the vote settled a family only. No Name to post.
+                        $row_model_text = ($row['name_resolved'] ?? true) ? (string)$row['model_name'] : '';
                         $pre = pr_picker_preselect(
-                            (string)$row['model_name'],
+                            $row_model_text,
                             (string)$row['colorway'] !== '' ? (string)$row['colorway'] : $tagged_colorway,
                             $catalog
                         );
@@ -212,7 +215,7 @@ function HookProduct_recognitionViewCustompanels()
                             $bag_seed_here = ($bag_panel[(int)$row['region']] ?? ['seed' => null])['seed'];
                             $bag_pre = $bag_seed_here !== null
                                 ? ['sku' => '', 'model_text' => (string)$bag_seed_here['product'], 'colorway_text' => (string)$bag_seed_here['colorway']]
-                                : pr_picker_preselect((string)$row['model_name'], (string)$row['colorway'], $catalog);
+                                : pr_picker_preselect($row_model_text, (string)$row['colorway'], $catalog);
                             if (str_contains((string)$bag_pre['colorway_text'], ',')) {
                                 $bag_pre['colorway_text'] = (string)(preg_split('/\s*,\s*/', (string)$bag_pre['colorway_text'])[0] ?? '');
                             }
@@ -254,8 +257,8 @@ function HookProduct_recognitionViewCustompanels()
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
                                 <input type="hidden" name="region" value="<?php echo (int)$row['region']; ?>" />
                                 <input type="hidden" name="model_text"
-                                       value="<?php echo escape((string)$row['model_name']); ?>"
-                                       data-initial="<?php echo escape((string)$row['model_name']); ?>" />
+                                       value="<?php echo escape($row_model_text); ?>"
+                                       data-initial="<?php echo escape($row_model_text); ?>" />
                                 <?php if ($in_modal) { ?>
                                 <input type="hidden" name="modal" value="true" />
                                 <?php } ?>
@@ -273,6 +276,7 @@ function HookProduct_recognitionViewCustompanels()
                         </td>
                         <td>
                             <select form="<?php echo escape($picker_id); ?>" name="subclass" style="max-width:12em;"
+                                    <?php echo ($row_model_text !== '' && $facets['family'] !== '' && $facets['subclass'] === '' && $facets['subclass2'] === '') ? 'data-base="1"' : ''; ?>
                                     title="<?php echo escape($lang['product_recognition_subclass']); ?>">
                                 <option value=""><?php echo escape($lang['product_recognition_pick_subclass']); ?></option>
                                 <?php if ($facets['subclass'] !== '') { ?>
@@ -656,7 +660,9 @@ function HookProduct_recognitionViewCustompanels()
                     sub2s.push(row.subclass2);
                 }
             });
-            fillSelect(sub, <?php echo json_encode($lang['product_recognition_pick_subclass']); ?>, subs, resetSub ? '' : sub.value,
+            // On load a detected base Name shows as "Base model", matching the posted model_text.
+            var keepSub = resetSub ? '' : ((onLoad && hasBase && sub.getAttribute('data-base') === '1') ? BASE : sub.value);
+            fillSelect(sub, <?php echo json_encode($lang['product_recognition_pick_subclass']); ?>, subs, keepSub,
                 hasBase ? <?php echo json_encode($lang['product_recognition_base_model']); ?> : '');
             fillSelect(sub2, <?php echo json_encode($lang['product_recognition_pick_subclass2']); ?>, sub2s, resetSub ? '' : (sub2 ? sub2.value : ''));
             if (!onLoad) {
@@ -757,7 +763,7 @@ function HookProduct_recognitionViewCustompanels()
                     }
                     var dst = form.querySelector('[name="' + name + '"]');
                     if (src && dst) {
-                        dst.value = src.value === BASE ? '' : src.value;
+                        dst.value = src.value;
                     }
                 });
             });

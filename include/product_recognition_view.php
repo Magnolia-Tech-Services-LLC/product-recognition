@@ -1620,6 +1620,7 @@ function pr_view_product_rows(int $resource): array
                 'model_node' => 0,
                 'colorway' => $colorway,
                 'confidence' => $confidence,
+                'name_resolved' => true,
                 'fallback' => true,
             ];
             break;
@@ -1631,6 +1632,10 @@ function pr_view_product_rows(int $resource): array
         $row_model = ($pick !== null && $pick['region_index'] !== null)
             ? $model
             : ($identity['model_name'] !== '' ? $identity['model_name'] : $model);
+        # A vote that settled only a family labels the row with the family string. That is not a
+        # Name: the panel must not post it as one.
+        $from_identity = !($pick !== null && $pick['region_index'] !== null) && $identity['model_name'] !== '';
+        $name_resolved = !$from_identity || ($identity['name_resolved'] ?? true);
         # One Colorway on the resource applies only when there is one product. Two bags
         # (black+yellow vs coral) must not share one resource-level colour.
         $row_cw = '';
@@ -1652,6 +1657,7 @@ function pr_view_product_rows(int $resource): array
             'subclass' => (string)($identity['subclass'] ?? ''),
             'subclass2' => (string)($identity['subclass2'] ?? ''),
             'colorway' => $row_cw,
+            'name_resolved' => $name_resolved,
             # Tagged resources already have a model; the vote share is not a suggestion score.
             'confidence' => ($prefer === [] && !($pick !== null && $pick['region_index'] !== null))
                 ? ($identity['confidence'] ?? $confidence)

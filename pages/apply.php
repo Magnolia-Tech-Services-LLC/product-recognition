@@ -21,6 +21,23 @@ if (enforcePostRequest(false)) {
     $family_text = trim(getval("family", ""));
     $colorway_text = trim(getval("colorway_text", ""));
     $collab_text = trim(getval("collab_text", ""));
+    $subclass_text = trim(getval("subclass", ""));
+    $subclass2_text = trim(getval("subclass2", ""));
+    if ($subclass_text === PR_BASE_SUBCLASS) {
+        $subclass_text = "";
+    }
+    if ($model_text === "" && ($subclass_text !== "" || $subclass2_text !== "") && $colorway_text === "" && $collab_text === "") {
+        # A sub-class was chosen but no catalog row matches it. Do not fall back to a family write.
+        $view_params = ["ref" => $resource, "pr_apply" => "nomatch"];
+        if (getval("modal", "") === "true") {
+            $view_params["modal"] = "true";
+        }
+        redirect(generateURL($baseurl . "/pages/view.php", $view_params));
+    }
+    if ($model_text === "" && ($subclass_text !== "" || $subclass2_text !== "")) {
+        # Colorway or collab still applies; the unmatched sub-class must not become a family-only write.
+        $family_text = "";
+    }
     $plan = pr_apply_catalog_pick(
         $resource,
         $model_text,

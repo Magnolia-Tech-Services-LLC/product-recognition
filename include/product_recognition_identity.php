@@ -433,6 +433,8 @@ function pr_accept_identity_plan(string $label): array
     return $plan;
 }
 
+const PR_BASE_SUBCLASS = '__base__';
+
 /**
  * Product fields for Find other matches.
  * An empty sub-class is family-only: keep Family and a shared category, and do not
@@ -452,6 +454,11 @@ function pr_find_field_plan(
     $subclass = trim($subclass);
     $subclass2 = trim($subclass2);
     $colorway = trim($colorway);
+    # The "Base model" pick: the family's row with no sub-class, searched by its exact Name.
+    $base = $subclass === PR_BASE_SUBCLASS;
+    if ($base) {
+        $subclass = '';
+    }
     $blank = [
         'family' => '',
         'productcategory' => '',
@@ -474,7 +481,7 @@ function pr_find_field_plan(
             }
         }
     }
-    if ($family !== '' && $subclass === '' && $subclass2 === '') {
+    if ($family !== '' && $subclass === '' && $subclass2 === '' && !$base) {
         $plan = pr_accept_identity_plan($family);
         $plan['modelkeyword'] = '';
         $plan['edition'] = '';
@@ -1244,10 +1251,19 @@ function pr_name_belongs_to_family(string $name, string $family): ?bool
  */
 function pr_remove_foreign_names(int $resource, string $family): int
 {
-    $name_field = pr_product_field();
+    # The Name field itself, never the legacy Family tree that pr_product_field() can return.
+    $name_field = pr_field_ref_by_name('modelkeyword');
+    if ($name_field <= 0) {
+        return 0;
+    }
+    $current = pr_resource_field_nodes($resource, $name_field);
+    # Several Names are several products: leave them for a person.
+    if (count($current) !== 1) {
+        return 0;
+    }
     $drop = [];
     $names = [];
-    foreach (pr_resource_field_nodes($resource, $name_field) as $node) {
+    foreach ($current as $node) {
         $name = (string)ps_value("SELECT name AS value FROM node WHERE ref = ?", ["i", $node], '');
         if (pr_name_belongs_to_family($name, $family) === false) {
             $drop[] = $node;
