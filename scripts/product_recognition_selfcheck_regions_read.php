@@ -122,3 +122,51 @@ foreach (glob($rr_dir . '/*') ?: [] as $rr_f) {
     is_dir($rr_f) ? rmdir($rr_f) : unlink($rr_f);
 }
 rmdir($rr_dir);
+
+# --- per-bag suggestions (#11): which row a panel row shows, and what Accept closes ----------
+$pb_whole = ['ref' => 1, 'region_index' => null, 'has_name' => 0];
+$pb_whole_named = ['ref' => 2, 'region_index' => null, 'has_name' => 1];
+$pb_r0 = ['ref' => 3, 'region_index' => 0, 'has_name' => 1];
+$pb_r1 = ['ref' => 4, 'region_index' => '1', 'has_name' => 1];
+pr_check("panel: whole-image row shows while the resource has no Name (as before)",
+         pr_panel_open_for_region([$pb_whole], 0)['ref'] === 1);
+pr_check("panel: whole-image row hidden once the resource has a Name (as before)",
+         pr_panel_open_for_region([$pb_whole_named], 0) === null);
+pr_check("panel: the second bag keeps its own row after the first bag got a Name",
+         pr_panel_open_for_region([$pb_r0, $pb_r1], 1)['ref'] === 4
+         && pr_panel_open_for_region([$pb_r0, $pb_r1], 0)['ref'] === 3);
+pr_check("panel: a crop row wins over a whole-image row; a region with no row gets none when named",
+         pr_panel_open_for_region([$pb_whole, $pb_r1], 1)['ref'] === 4
+         && pr_panel_open_for_region([$pb_whole_named, $pb_r1], 0) === null);
+pr_check("supersede: single-bag whole-image row closes every open row (as before)",
+         pr_supersede_scope(null, false) === ['', []]);
+pr_check("supersede: multi-bag whole-image row closes none (old stopgap kept)",
+         pr_supersede_scope(null, true) === null);
+pr_check("supersede: crop row closes only its own region, on single or multi-bag photos",
+         pr_supersede_scope(1, true) === [' AND region_index = ?', ['i', 1]]
+         && pr_supersede_scope(0, false) === [' AND region_index = ?', ['i', 0]]);
+
+# --- per-bag nightly pass: outcomes, failure stop, re-cut (#11 review) ---------------------------
+$pb_ok = ['candidates' => [['model_node' => 1]], 'top_similarity' => 0.9];
+pr_check("outcome: candidates above the floor suggest",
+         pr_region_identify_outcome($pb_ok, 200, 0.5) === 'suggest');
+pr_check("outcome: below the floor is low, empty is none",
+         pr_region_identify_outcome($pb_ok, 200, 0.95) === 'low'
+         && pr_region_identify_outcome(['candidates' => []], 200, 0.5) === 'none');
+pr_check("outcome: 4xx refusals are refused (marked tried), 0/5xx/timeouts are transient (not marked)",
+         pr_region_identify_outcome(null, 422, 0.5) === 'refused'
+         && pr_region_identify_outcome(null, 400, 0.5) === 'refused'
+         && pr_region_identify_outcome(null, 0, 0.5) === 'transient'
+         && pr_region_identify_outcome(null, 500, 0.5) === 'transient'
+         && pr_region_identify_outcome(null, 503, 0.5) === 'transient');
+pr_check("failure stop: three in a row, not two",
+         !pr_region_failure_stop(2) && pr_region_failure_stop(3));
+$pb_b = '[[0.1,0.1,0.5,0.9],[0.5,0.1,0.9,0.9]]';
+pr_check("re-cut: same boxes and stamp keeps decided and open rows",
+         pr_regions_changed($pb_b, 'abc', $pb_b, 'abc') === false
+         && pr_regions_changed($pb_b, 'abc', '[[0.1,0.1,0.50001,0.9],[0.5,0.1,0.9,0.9]]', 'abc') === false);
+pr_check("re-cut: different boxes, a new stamp, or no stored row counts as changed",
+         pr_regions_changed($pb_b, 'abc', '[[0.1,0.1,0.5,0.9]]', 'abc') === true
+         && pr_regions_changed($pb_b, 'abc', $pb_b, 'def') === true
+         && pr_regions_changed(null, null, $pb_b, 'abc') === true);
+pr_check("region label is one-based", pr_region_label(0) === 'Bag 1' && pr_region_label(1) === 'Bag 2');

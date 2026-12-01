@@ -402,6 +402,7 @@ switch ($mode) {
         printf("  nothing similar       %d\n", $stats['skipped_low_similarity']);
         printf("  no candidates         %d\n", $stats['no_candidates']);
         printf("  candidate re-rejected %d\n", $stats['skipped_rejected']);
+        printf("  per-bag crops         %d  (%d suggested)\n", $stats['regions']['regions'], $stats['regions']['suggested']);
         if ($dry_run) {
             echo "\nDRY RUN - nothing written.\n";
         }

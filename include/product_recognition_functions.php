@@ -1543,6 +1543,7 @@ function pr_accept_certain_open_suggestions(bool $dry_run = false): array
            FROM product_suggestion s
            JOIN resource r ON r.ref = s.resource AND r.archive = 0
           WHERE s.state = 'open'
+            AND s.region_index IS NULL
             AND s.confidence >= 0.994
             AND NOT EXISTS (
                   SELECT 1 FROM resource_node rn
@@ -1777,7 +1778,202 @@ function pr_classify(int $limit, bool $dry_run = false): array
     if (!$dry_run) {
         set_sysvar('product_recognition_classify_position', (string)$stats['last']);
     }
+    # The whole-image rows above are already written; a failure here must not discard them.
+    try {
+        $stats['regions'] = pr_classify_regions($limit, $dry_run);
+    } catch (Throwable $e) {
+        logScript('product_recognition: per-bag pass failed: ' . $e->getMessage());
+        $stats['regions'] = ['regions' => 0, 'suggested' => 0, 'error' => 1];
+    }
     return $stats;
+}
+
+/**
+ * Per-bag suggestions for multi-bag photos. The whole-image pass above skips them (one vector
+ * cannot name two bags); here each stored crop is identified on its own and its candidates
+ * are written with that crop's region_index. Suggestions only: nothing is auto-applied, a
+ * person accepts each bag.
+ *
+ * A region is left alone once it has any row for its region_index: open, accepted, rejected
+ * (the fully-rejected exclusion) or superseded. A region that produced nothing (no
+ * candidates, nothing similar, a refused mask) gets a state='tried' marker row instead
+ * (model_node 0), so it is not re-sent every night; the marker lapses after 30 days (the
+ * reference set grows) and a re-cut deletes it with the other crop-keyed rows, which is the
+ * crop-stamp key. Every query that reads suggestions filters on state, so the marker is inert.
+ *
+ * Own budget: $product_recognition_classify_regions_batch crops per run (default 300), on top of
+ * the resource limit. One bad mask never aborts the run: a refusal marks the crop tried, a
+ * timeout or 5xx is skipped and counted, and pr_region_failure_stop() consecutive failures end
+ * the pass early with the cursor saved.
+ *
+ * @return array<string,int>
+ */
+function pr_classify_regions(int $limit, bool $dry_run = false): array
+{
+    global $product_recognition_space, $product_recognition_k, $product_recognition_min_similarity;
+
+    $stats = ['considered' => 0, 'regions' => 0, 'suggested' => 0, 'skipped_low_similarity' => 0,
+              'no_candidates' => 0, 'skipped_rejected' => 0, 'unreadable' => 0, 'failed' => 0,
+              'stopped_early' => 0, 'resumed_from' => 0, 'last' => 0];
+    if ($limit <= 0) {
+        return $stats;
+    }
+    $crop_cap = (int)($GLOBALS['product_recognition_classify_regions_batch'] ?? 300);
+    if ($crop_cap <= 0) {
+        return $stats;
+    }
+
+    $sql = "SELECT pr.resource
+              FROM product_region pr
+              JOIN resource r ON r.ref = pr.resource AND r.archive >= 0
+             WHERE pr.resource > ? AND pr.bbox LIKE '%],[%'
+             ORDER BY pr.resource
+             LIMIT ?";
+    $resumed_from = (int)get_sysvar('product_recognition_classify_regions_position', 0);
+    $candidates = ps_query($sql, array("i", $resumed_from, "i", $limit));
+    if ($candidates === [] && $resumed_from > 0) {
+        $resumed_from = 0;
+        $candidates = ps_query($sql, array("i", 0, "i", $limit));
+    }
+    $stats['resumed_from'] = $stats['last'] = $resumed_from;
+
+    $consecutive_failures = 0;
+    $stop = false;
+    foreach ($candidates as $row) {
+        $resource = (int)$row['resource'];
+        $stats['considered']++;
+
+        # Stamp-checked: a re-cut photo's old rows describe a different set of crops.
+        $boxes = pr_cached_regions($resource);
+        $data = get_resource_data($resource);
+        if (count($boxes) < 2 || $data === false) {
+            $stats['last'] = $resource;
+            continue;
+        }
+        # Hand-tagging wins, as in the whole-image pass: with a Name per bag already on the
+        # resource there is no bag left to suggest for, and a second Name would dual-tag one.
+        if (count(pr_resource_model_leaves($resource)) >= count($boxes)) {
+            $stats['last'] = $resource;
+            continue;
+        }
+        $checksum = (string)$data['file_checksum'];
+
+        foreach (array_keys($boxes) as $i) {
+            $i = (int)$i;
+            $seen = (int)ps_value(
+                "SELECT COUNT(*) AS value FROM product_suggestion
+                  WHERE resource = ? AND region_index = ?
+                    AND state <> 'orphaned'
+                    AND (state <> 'tried' OR created > DATE_SUB(NOW(), INTERVAL 30 DAY))",
+                array("i", $resource, "i", $i),
+                0
+            );
+            $mask = pr_mask_file($resource, $checksum, $i);
+            if ($seen > 0 || !is_file($mask)) {
+                continue;
+            }
+            if ($stats['regions'] >= $crop_cap) {
+                # Out of crops for this run: resume at this resource, not after it.
+                $stats['last'] = max($resumed_from, $resource - 1);
+                $stop = true;
+                break;
+            }
+            $stats['regions']++;
+            $http_status = 0;
+            $result = pr_service_post('/identify', [
+                'db' => $GLOBALS['mysql_db'],
+                'space' => $product_recognition_space,
+                'resource' => $resource,
+                'k' => (int)$product_recognition_k,
+                'top_n' => 3,
+            ], $mask, 600, 10, $http_status);
+            $outcome = pr_region_identify_outcome(
+                $result,
+                $http_status,
+                (float)$product_recognition_min_similarity
+            );
+            if ($outcome === 'transient') {
+                $stats['failed']++;
+                if (pr_region_failure_stop(++$consecutive_failures)) {
+                    # The service is down or wedged: stop quietly and let the rest of the night's
+                    # stages run. The cursor moves past this resource, so a photo whose masks
+                    # always fail cannot pin the pass in place; it is retried after a lap.
+                    $stats['stopped_early'] = 1;
+                    $stats['last'] = $resource;
+                    $stop = true;
+                    break;
+                }
+                continue;
+            }
+            $consecutive_failures = 0;
+            if ($outcome !== 'suggest') {
+                $stats[['refused' => 'unreadable', 'none' => 'no_candidates',
+                        'low' => 'skipped_low_similarity'][$outcome]]++;
+                if (!$dry_run) {
+                    pr_mark_region_tried($resource, $i);
+                }
+                continue;
+            }
+            $rejected = [];
+            foreach (ps_query(
+                "SELECT model_node FROM product_suggestion
+                  WHERE resource = ? AND state = 'rejected' AND (region_index IS NULL OR region_index = ?)",
+                array("i", $resource, "i", $i)) as $r) {
+                $rejected[(int)$r['model_node']] = true;
+            }
+            $rank = 0;
+            foreach ($result['candidates'] as $candidate) {
+                $candidate_node = (int)$candidate['model_node'];
+                if (isset($rejected[$candidate_node])) {
+                    $stats['skipped_rejected']++;
+                    continue;
+                }
+                if (!pr_is_leaf_model($candidate_node)) {
+                    continue;
+                }
+                $rank++;
+                if (!$dry_run) {
+                    ps_query(
+                        "INSERT INTO product_suggestion
+                            (resource, model_node, confidence, top_similarity, top_reference, rank_order, state, region_index)
+                         VALUES (?,?,?,?,?,?,'open',?)",
+                        array("i", $resource, "i", $candidate_node,
+                              "d", (float)$candidate['confidence'], "d", (float)$result['top_similarity'],
+                              "i", (int)($candidate['top_reference'] ?? $result['top_reference']),
+                              "i", $rank, "i", $i)
+                    );
+                }
+            }
+            if ($rank > 0) {
+                $stats['suggested']++;
+            } elseif (!$dry_run) {
+                # Everything was rejected or not a leaf: nothing to show, nothing to retry.
+                pr_mark_region_tried($resource, $i);
+            }
+        }
+        if ($stop) {
+            break;
+        }
+        $stats['last'] = $resource;
+    }
+    if (!$dry_run) {
+        set_sysvar('product_recognition_classify_regions_position', (string)$stats['last']);
+    }
+    return $stats;
+}
+
+/**
+ * Record that a crop was tried and produced nothing (see pr_classify_regions).
+ */
+function pr_mark_region_tried(int $resource, int $region_index): void
+{
+    ps_query("DELETE FROM product_suggestion WHERE resource = ? AND region_index = ? AND state = 'tried'",
+             array("i", $resource, "i", $region_index));
+    ps_query(
+        "INSERT INTO product_suggestion (resource, model_node, rank_order, state, region_index)
+         VALUES (?,0,1,'tried',?)",
+        array("i", $resource, "i", $region_index)
+    );
 }
 
 /**
@@ -2034,6 +2230,7 @@ function pr_open_suggestions(int $limit = 100): array
                   SELECT 1 FROM product_suggestion certain
                    WHERE certain.resource = s.resource
                      AND certain.state = 'open'
+                     AND certain.region_index IS NULL
                      AND certain.confidence >= 0.995
                      {$except_sql})";
     }
@@ -2043,10 +2240,10 @@ function pr_open_suggestions(int $limit = 100): array
            JOIN resource r ON r.ref = s.resource AND r.archive = 0
            JOIN node n ON n.ref = s.model_node
           WHERE s.state = 'open'
-            AND NOT EXISTS (
+            AND (s.region_index IS NOT NULL OR NOT EXISTS (
                   SELECT 1 FROM resource_node rn
                     JOIN node mn ON mn.ref = rn.node AND mn.resource_type_field = ?
-                   WHERE rn.resource = s.resource)
+                   WHERE rn.resource = s.resource))
             {$certain_sql}
           GROUP BY s.resource
           ORDER BY MAX(s.confidence) DESC, s.resource
@@ -2068,13 +2265,20 @@ function pr_open_suggestions(int $limit = 100): array
         return [];
     }
     $in = implode(',', array_map('intval', $ids));
+    # A crop-keyed row stays while its bag is unnamed or not; a whole-image row only while the
+    # resource has no Name (as before). Rows carry region_index so the page can label the bag.
     return ps_query(
         "SELECT s.ref, s.resource, s.model_node, s.confidence, s.top_similarity,
-                s.top_reference, s.rank_order, n.name AS model_name
+                s.top_reference, s.rank_order, s.region_index, n.name AS model_name
            FROM product_suggestion s
            JOIN node n ON n.ref = s.model_node
           WHERE s.state = 'open' AND s.resource IN ($in)
-          ORDER BY FIELD(s.resource, $in), s.rank_order"
+            AND (s.region_index IS NOT NULL OR NOT EXISTS (
+                  SELECT 1 FROM resource_node rn
+                    JOIN node mn ON mn.ref = rn.node AND mn.resource_type_field = ?
+                   WHERE rn.resource = s.resource))
+          ORDER BY FIELD(s.resource, $in), s.region_index IS NULL DESC, s.region_index, s.rank_order",
+        array("i", $product_recognition_field)
     );
 }
 
@@ -2139,6 +2343,18 @@ function pr_accept_suggestion(int $suggestion, int $user): string
     $existing_leaves = pr_resource_model_leaves($resource);
     $multi = pr_stored_region_count($resource) > 1;
     $plan = pr_review_pick_plan($suggestion, $existing_leaves, $node, $multi);
+    # A crop-keyed row outlives a hand-tag or picker Name (nothing closes it). Once every bag
+    # has a Name there is no bag left for it: accepting would add a surplus Name.
+    if ($plan === 'accept' && $row['region_index'] !== null && !in_array($node, $existing_leaves, true)
+        && count($existing_leaves) >= pr_stored_region_count($resource)) {
+        # Close it too, or it would sit in the review queue for good.
+        ps_query(
+            "UPDATE product_suggestion SET state = 'superseded', decided_by = ?, decided_at = NOW()
+              WHERE ref = ? AND state = 'open'",
+            array("i", $user, "i", $suggestion)
+        );
+        $plan = 'keep';
+    }
     if ($plan === 'keep') {
         return 'keep';
     }
@@ -2156,14 +2372,18 @@ function pr_accept_suggestion(int $suggestion, int $user): string
     if (sql_affected_rows() !== 1) {
         return 'gone';
     }
-    # Suggestions are whole-image candidates with no crop column, so on a multi-bag
-    # photo the siblings cannot be told apart from the other bag's candidates. Leave
-    # them open there; a per-crop supersede needs a region column on product_suggestion.
-    if (!$multi) {
+    # Close this candidate's siblings. A crop-keyed row closes only its own region's open
+    # rows; a whole-image row on a multi-bag photo closes none (it cannot be told apart from
+    # the other bags' candidates).
+    $scope = pr_supersede_scope(
+        $row['region_index'] === null ? null : (int)$row['region_index'],
+        $multi
+    );
+    if ($scope !== null) {
         ps_query(
             "UPDATE product_suggestion SET state = 'superseded', decided_by = ?, decided_at = NOW()
-              WHERE resource = ? AND state = 'open'",
-            array("i", $user, "i", $resource)
+              WHERE resource = ? AND state = 'open'" . $scope[0],
+            array_merge(array("i", $user, "i", $resource), $scope[1])
         );
     }
 

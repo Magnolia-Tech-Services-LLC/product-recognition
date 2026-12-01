@@ -752,6 +752,103 @@ function pr_stored_region_count(int $ref): int
     return count(pr_decode_bboxes((string)$row[0]['bbox']));
 }
 
+/**
+ * Which open suggestion a panel row shows. $open is the resource's open rows, best first, each
+ * with region_index (null = whole-image, written before regions were keyed) and has_name
+ * (the resource already carries a product Name).
+ *
+ * A row written from this region's crop wins and stays visible whatever the other bags have
+ * been named. A whole-image row keeps the old rule: shown only while the resource has no Name.
+ *
+ * @param list<array{region_index:mixed,has_name:mixed}> $open
+ * @return array<string,mixed>|null
+ */
+function pr_panel_open_for_region(array $open, int $region): ?array
+{
+    foreach ($open as $row) {
+        if ($row['region_index'] !== null && (int)$row['region_index'] === $region) {
+            return $row;
+        }
+    }
+    foreach ($open as $row) {
+        if ($row['region_index'] === null && !(int)$row['has_name']) {
+            return $row;
+        }
+    }
+    return null;
+}
+
+/**
+ * The WHERE tail that closes an accepted suggestion's open siblings, or null for none.
+ * Crop-keyed row: only that region's open rows (other bags' stay open). Whole-image row:
+ * every open row when the photo has one bag, none on a multi-bag photo (the old stopgap,
+ * since those rows cannot be told apart).
+ *
+ * @return array{0:string,1:list<mixed>}|null SQL after "WHERE resource = ? AND state = 'open'" and its ps_query params
+ */
+function pr_supersede_scope(?int $region_index, bool $multi): ?array
+{
+    if ($region_index !== null) {
+        return [' AND region_index = ?', ['i', $region_index]];
+    }
+    return $multi ? null : ['', []];
+}
+
+/**
+ * What one crop's /identify call amounted to.
+ *   suggest   candidates at or above the similarity floor: write rows
+ *   none      the service answered with no candidates
+ *   low       nothing in the reference set looks like it
+ *   refused   the service refused this mask (4xx): retrying cannot help
+ *   transient no answer, timeout or 5xx: say nothing about the crop, try again later
+ *
+ * @param array<string,mixed>|null $result decoded /identify JSON, null when the call failed
+ * @return 'suggest'|'none'|'low'|'refused'|'transient'
+ */
+function pr_region_identify_outcome(?array $result, int $http_status, float $min_similarity): string
+{
+    if ($result === null) {
+        return in_array($http_status, [400, 413, 415, 422], true) ? 'refused' : 'transient';
+    }
+    if (empty($result['candidates'])) {
+        return 'none';
+    }
+    return (float)($result['top_similarity'] ?? 0.0) < $min_similarity ? 'low' : 'suggest';
+}
+
+/**
+ * Review-queue label for a crop-keyed suggestion: "Bag 1" for region 0.
+ */
+function pr_region_label(int $region_index): string
+{
+    return 'Bag ' . ($region_index + 1);
+}
+
+/**
+ * The per-bag pass gives up for the night after this many crops in a row got no answer.
+ */
+function pr_region_failure_stop(int $consecutive_failures): bool
+{
+    return $consecutive_failures >= 3;
+}
+
+/**
+ * Did a re-cut change the crop set? Same boxes under the same stamp (for instance a re-run
+ * after a mask file went missing) keeps the per-bag suggestions; anything else invalidates
+ * their indices. No stored row yet counts as changed (there is nothing to keep).
+ */
+function pr_regions_changed(?string $old_bbox, ?string $old_stamp, string $new_bbox, string $new_stamp): bool
+{
+    if ($old_bbox === null || $old_stamp === null || $old_stamp !== $new_stamp) {
+        return true;
+    }
+    $round = static fn(array $boxes): array => array_map(
+        static fn($b) => array_map(static fn($v) => round((float)$v, 4), array_values((array)$b)),
+        $boxes
+    );
+    return $round(pr_decode_bboxes($old_bbox)) !== $round(pr_decode_bboxes($new_bbox));
+}
+
 function pr_cached_regions(int $ref): array
 {
     $resource = get_resource_data($ref);
@@ -781,12 +878,35 @@ function pr_commit_regions(int $ref, string $checksum, array $boxes, array $pngs
     # A re-cut (or a replaced file) makes the photo's cutout features and open bag matches stale.
     pr_bag_forget_cutouts($ref);
     $stored = $boxes === [] ? '' : json_encode($boxes);
+    $old = ps_query('SELECT bbox, checksum FROM product_region WHERE resource = ?', ['i', $ref]);
+    $changed = pr_regions_changed(
+        $old === [] ? null : (string)$old[0]['bbox'],
+        $old === [] ? null : (string)$old[0]['checksum'],
+        $stored,
+        pr_region_stamp($checksum)
+    );
     ps_query(
         'INSERT INTO product_region (resource, bbox, checksum) VALUES (?,?,?) AS new
          ON DUPLICATE KEY UPDATE bbox = new.bbox, checksum = new.checksum',
         ['i', $ref, 's', $stored, 's', pr_region_stamp($checksum)]
     );
     pr_purge_stale_masks($ref, $checksum);
+    # Per-bag suggestions are keyed by crop index. A changed cut makes the old indices name other
+    # bags: undecided rows (and tried markers) go and pr_classify_regions() suggests again from
+    # the new crops; decided rows (accepted, rejected) are history, so they stay but lose their
+    # crop key. An unchanged cut keeps everything.
+    if ($changed) {
+        ps_query(
+            "DELETE FROM product_suggestion
+              WHERE resource = ? AND region_index IS NOT NULL
+                AND state NOT IN ('accepted','rejected')",
+            ['i', $ref]
+        );
+        ps_query(
+            'UPDATE product_suggestion SET region_index = NULL WHERE resource = ? AND region_index IS NOT NULL',
+            ['i', $ref]
+        );
+    }
     $safe = preg_replace('/[^a-fA-F0-9]/', '', $checksum);
     if ($safe === '') {
         $safe = 'none';
@@ -1204,29 +1324,24 @@ function pr_view_product_rows(int $resource): array
         ? implode(', ', pr_field_leaf_names($resource, $colorway_field))
         : '';
 
+    # Every open row, with the crop it came from (region_index, NULL = whole-image) and whether
+    # the resource already has a Name. Which row a panel row shows is pr_panel_open_for_region().
     $open = ps_query(
-        "SELECT s.ref, s.confidence, n.name AS model_name
+        "SELECT s.ref, s.confidence, s.region_index, n.name AS model_name,
+                EXISTS (
+                  SELECT 1 FROM resource_node rn
+                    JOIN node mn ON mn.ref = rn.node AND mn.resource_type_field = ?
+                   WHERE rn.resource = s.resource) AS has_name
            FROM product_suggestion s
            JOIN node n ON n.ref = s.model_node
           WHERE s.resource = ? AND s.state = 'open'
-            AND NOT EXISTS (
-                  SELECT 1 FROM resource_node rn
-                    JOIN node mn ON mn.ref = rn.node AND mn.resource_type_field = ?
-                   WHERE rn.resource = s.resource)
           ORDER BY s.rank_order ASC, s.confidence DESC",
-        ['i', $resource, 'i', $product_recognition_field]
+        ['i', $product_recognition_field, 'i', $resource]
     );
 
     $catalog = pr_catalog_picker_rows();
     $model_leaves = pr_field_leaf_names($resource, (int)$product_recognition_field);
-    $model = pr_primary_tagged_model($model_leaves, $catalog);
-    $suggestion = 0;
-    $confidence = null;
-    if ($open !== []) {
-        $model = (string)$open[0]['model_name'];
-        $suggestion = (int)$open[0]['ref'];
-        $confidence = (float)$open[0]['confidence'];
-    }
+    $tagged_model = pr_primary_tagged_model($model_leaves, $catalog);
 
     $leaves = pr_leaf_models();
     # Multi-instance frames (3022: two bags) must identify each crop on its own.
@@ -1236,6 +1351,10 @@ function pr_view_product_rows(int $resource): array
         : $model_leaves;
     $out = [];
     foreach ($boxes as $i => $_bbox) {
+        $pick = pr_panel_open_for_region($open, (int)$i);
+        $model = $pick !== null ? (string)$pick['model_name'] : $tagged_model;
+        $suggestion = $pick !== null ? (int)$pick['ref'] : 0;
+        $confidence = $pick !== null ? (float)$pick['confidence'] : null;
         if ($fallback) {
             $out[] = [
                 'region' => 0,
@@ -1251,7 +1370,11 @@ function pr_view_product_rows(int $resource): array
         }
         $mask = pr_mask_file($resource, $checksum, $i);
         $identity = pr_region_identity($resource, $checksum, $i, $mask, $leaves, $prefer, false);
-        $row_model = $identity['model_name'] !== '' ? $identity['model_name'] : $model;
+        # A crop-keyed suggestion is what Accept will apply, so label the row with it rather than
+        # with the identity guess (which can name a different rank).
+        $row_model = ($pick !== null && $pick['region_index'] !== null)
+            ? $model
+            : ($identity['model_name'] !== '' ? $identity['model_name'] : $model);
         # One Colorway on the resource applies only when there is one product. Two bags
         # (black+yellow vs coral) must not share one resource-level colour.
         $row_cw = '';
@@ -1274,7 +1397,9 @@ function pr_view_product_rows(int $resource): array
             'subclass2' => (string)($identity['subclass2'] ?? ''),
             'colorway' => $row_cw,
             # Tagged resources already have a model; the vote share is not a suggestion score.
-            'confidence' => $prefer === [] ? ($identity['confidence'] ?? $confidence) : $confidence,
+            'confidence' => ($prefer === [] && !($pick !== null && $pick['region_index'] !== null))
+                ? ($identity['confidence'] ?? $confidence)
+                : $confidence,
             'fallback' => false,
         ];
     }
