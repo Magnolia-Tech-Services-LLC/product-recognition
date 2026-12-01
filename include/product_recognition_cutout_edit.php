@@ -475,6 +475,103 @@ function pr_cutout_edit_set_bad(int $ref, string $checksum, int $index, bool $ba
 }
 
 /**
+ * Delete a human-added cutout (origin_bbox IS NULL). Removes its product_cutout_edit row, drops it
+ * from product_region, shifts higher-indexed mask/marker files and suggestions down by 1, deletes
+ * any seed saved on it, and forgets cached bag features/matches so the photo stays consistent.
+ * Automatic cutouts cannot be deleted here (use Bad cutout so automatic passes do not recreate them).
+ *
+ * @param array<int,float|int> $seen_bbox the cutout box the person was looking at (R6)
+ * @return array{ok:bool,error:string}
+ */
+function pr_cutout_edit_delete(int $ref, string $checksum, int $index, array $seen_bbox = []): array
+{
+    if (!pr_cutout_edit_lock($ref)) {
+        return ['ok' => false, 'error' => 'busy'];
+    }
+    try {
+        $live = pr_cutout_edit_live($ref, $checksum);
+        if ($live['error'] !== '') {
+            return ['ok' => false, 'error' => $live['error']];
+        }
+        $boxes = $live['boxes'];
+        if (!isset($boxes[$index]) || ($seen_bbox !== [] && pr_cutout_edit_iou($boxes[$index], $seen_bbox) < PR_CUTOUT_EDIT_SEEN_IOU)) {
+            return ['ok' => false, 'error' => 'changed'];
+        }
+        $edits = pr_cutout_edits_load($ref, $checksum, false);
+        $existing = null;
+        foreach (pr_cutout_edit_bind($edits, $boxes) as $e => $r) {
+            if ($r === $index) {
+                $existing = $edits[$e];
+            }
+        }
+        if ($existing === null || $existing['origin_bbox'] !== null) {
+            return ['ok' => false, 'error' => 'invalid'];
+        }
+        $pre_boxes = $boxes;
+        $count = count($boxes);
+        ps_query('DELETE FROM product_cutout_edit WHERE ref = ?', ['i', $existing['ref']]);
+        array_splice($boxes, $index, 1);
+        ps_query(
+            'INSERT INTO product_region (resource, bbox, checksum) VALUES (?,?,?) AS new
+             ON DUPLICATE KEY UPDATE bbox = new.bbox, checksum = new.checksum',
+            ['i', $ref, 's', json_encode(array_values($boxes)), 's', pr_region_stamp($checksum)]
+        );
+        for ($j = $index; $j < $count - 1; $j++) {
+            $dst = pr_mask_file($ref, $checksum, $j);
+            $src = pr_mask_file($ref, $checksum, $j + 1);
+            if (is_file($src)) {
+                pr_quiet_read(static fn() => rename($src, $dst));
+            } else {
+                pr_unlink($dst);
+            }
+            $dst_m = pr_studio_trim_marker($dst);
+            $src_m = pr_studio_trim_marker($src);
+            if (is_file($src_m)) {
+                pr_quiet_read(static fn() => rename($src_m, $dst_m));
+            } else {
+                pr_unlink($dst_m);
+            }
+            pr_unlink(pr_identify_cache_file($ref, $checksum, $j));
+        }
+        $last = pr_mask_file($ref, $checksum, $count - 1);
+        pr_unlink($last);
+        pr_unlink(pr_studio_trim_marker($last));
+        pr_unlink(pr_identify_cache_file($ref, $checksum, $count - 1));
+        ps_query(
+            "DELETE FROM product_suggestion
+              WHERE resource = ? AND region_index = ? AND state NOT IN ('accepted','rejected')",
+            ['i', $ref, 'i', $index]
+        );
+        ps_query(
+            'UPDATE product_suggestion SET region_index = NULL WHERE resource = ? AND region_index = ?',
+            ['i', $ref, 'i', $index]
+        );
+        ps_query(
+            'UPDATE product_suggestion SET region_index = region_index - 1 WHERE resource = ? AND region_index > ?',
+            ['i', $ref, 'i', $index]
+        );
+        if (pr_bag_tables_exist()) {
+            $seeds = ps_query(
+                'SELECT ref, bbox, region_index FROM product_bag_tag WHERE resource = ? AND file_checksum = ?',
+                ['i', $ref, 's', $checksum]
+            );
+            foreach (pr_cutout_edit_seeds_on($seeds, $checksum, $pre_boxes, $index) as $seed_ref) {
+                ps_query('DELETE FROM product_bag_tag WHERE ref = ?', ['i', $seed_ref]);
+            }
+            ps_query(
+                'UPDATE product_bag_tag SET region_index = region_index - 1
+                  WHERE resource = ? AND file_checksum = ? AND region_index > ?',
+                ['i', $ref, 's', $checksum, 'i', $index]
+            );
+        }
+        pr_bag_forget_cutouts($ref);
+        return ['ok' => true, 'error' => ''];
+    } finally {
+        pr_cutout_edit_unlock($ref);
+    }
+}
+
+/**
  * Apply one saved edit to its cutout on its own, under the per-photo lock (R1). Writes only that
  * index: box, mask and studio marker, its undecided suggestions and identify cache; the other
  * cutouts are untouched. Index -1 appends.

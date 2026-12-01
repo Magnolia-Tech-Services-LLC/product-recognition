@@ -251,6 +251,32 @@ if ($he_fake) {
                 $he['edits'] = array_values(array_filter($he['edits'], static fn(array $e): bool => (int)$e['ref'] !== (int)$v[0]));
                 return [];
             }
+            if (str_starts_with($q, 'UPDATE product_suggestion SET region_index = region_index - 1')) {
+                if (!empty($he['suggestions'])) {
+                    foreach ($he['suggestions'] as &$s) {
+                        if ((int)$s['resource'] === (int)$v[0] && $s['region_index'] !== null && (int)$s['region_index'] > (int)$v[1]) {
+                            $s['region_index'] = (int)$s['region_index'] - 1;
+                        }
+                    }
+                    unset($s);
+                }
+                return [];
+            }
+            if (str_starts_with($q, 'DELETE FROM product_bag_tag WHERE ref = ?')) {
+                $he['seeds'] = array_values(array_filter($he['seeds'] ?? [], static fn(array $s): bool => (int)$s['ref'] !== (int)$v[0]));
+                return [];
+            }
+            if (str_starts_with($q, 'UPDATE product_bag_tag SET region_index = region_index - 1')) {
+                if (!empty($he['seeds'])) {
+                    foreach ($he['seeds'] as &$s) {
+                        if ((int)$s['resource'] === (int)$v[0] && (string)$s['file_checksum'] === (string)$v[1] && (int)$s['region_index'] > (int)$v[2]) {
+                            $s['region_index'] = (int)$s['region_index'] - 1;
+                        }
+                    }
+                    unset($s);
+                }
+                return [];
+            }
             if (str_contains($q, 'FROM product_cutout_edit WHERE resource IN')) {
                 return array_values(array_filter($he['edits'], static fn(array $e): bool => in_array((int)$e['resource'], array_map('intval', $v), true)));
             }
@@ -911,12 +937,14 @@ $he_allow = [
     'region_write' => [
         'pr_commit_regions_locked' => 'the one automatic writer: overlays human edits first',
         'pr_cutout_edit_apply_locked' => 'a person\'s single-cutout apply (pr_cutout_edit_apply_one)',
+        'pr_cutout_edit_delete' => 'a person deletes a human-added cutout (origin_bbox IS NULL)',
         'pr_regions_recompute' => 'DELETE only, and only after the has-edits branch returned (checked below)',
         'HookProduct_recognitionAllBeforedeleteresourcefromdb' => 'the resource really is deleted',
     ],
     'edit_write' => [
         'pr_cutout_edit_save' => 'a person saves or rolls back a recut',
         'pr_cutout_edit_set_bad' => 'a person marks a cutout bad or not bad',
+        'pr_cutout_edit_delete' => 'a person deletes a human-added cutout (origin_bbox IS NULL)',
         'HookProduct_recognitionAllBeforedeleteresourcefromdb' => 'the resource really is deleted',
     ],
     'mask_write' => [
@@ -1196,6 +1224,37 @@ if ($he_fake) {
              pr_recut_request(HE_REF, $prompt, $err) === null && is_string($err) && $err !== '');
 } else {
     pr_he_skip('pr_recut_request against a fake service (real database loaded)');
+}
+
+# --- Delete added cutout, auto-refresh, Exclude mode & live preview ----------------------
+$he_view_src = $he_read('hooks/view.php');
+pr_check('cutout UX: pages/recut.php wires do=delete to pr_cutout_edit_delete()',
+         str_contains($he_recut_page, "\$do === 'delete'")
+         && str_contains($he_recut_page, 'pr_cutout_edit_delete('));
+pr_check('cutout UX: view panel has Delete button for added cutouts, Exclude mode toggle, live cutout preview, and auto-reload on Add/Delete',
+         str_contains($he_view_src, 'pr-fix-delete')
+         && str_contains($he_view_src, 'pr-fix-mode')
+         && str_contains($he_view_src, 'pr-fix-result')
+         && str_contains($he_view_src, 'function reloadView()')
+         && str_contains($he_view_src, "post({'do': 'delete'})"));
+if ($he_fake) {
+    $he_reset();
+    $GLOBALS['he']['resources'][HE_REF] = HE_CS;
+    $auto_box = [0.05, 0.05, 0.40, 0.40];
+    $added_box = [0.50, 0.50, 0.90, 0.90];
+    pr_commit_regions(HE_REF, HE_CS, [$auto_box], ['AUTO-PNG'], null);
+    $added = pr_cutout_edit_save(HE_REF, HE_CS, -1, $added_box, ['v' => 1, 'box' => $added_box, 'points' => []], 'ADDED-PNG', 'm1', 1);
+    pr_check('delete: human-added cutout is appended at index 1', $added['ok'] && ($added['index'] ?? -1) === 1);
+    $deny_auto = pr_cutout_edit_delete(HE_REF, HE_CS, 0, $auto_box);
+    pr_check('delete: automatic cutout cannot be deleted (returns invalid)', !$deny_auto['ok'] && $deny_auto['error'] === 'invalid');
+    $del_added = pr_cutout_edit_delete(HE_REF, HE_CS, 1, $added_box);
+    $after_boxes = pr_decode_bboxes((string)($GLOBALS['he']['regions'][HE_REF]['bbox'] ?? ''));
+    pr_check('delete: human-added cutout is removed from product_cutout_edit, product_region, and mask file',
+             $del_added['ok']
+             && count($after_boxes) === 1
+             && pr_cutout_edit_iou($after_boxes[0], $auto_box) > 0.999
+             && !is_file(pr_mask_file(HE_REF, HE_CS, 1))
+             && $GLOBALS['he']['edits'] === []);
 }
 
 echo "human edit selfcheck done\n";
