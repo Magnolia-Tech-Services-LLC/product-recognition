@@ -90,4 +90,15 @@ if ($do === 'bad' || $do === 'unbad') {
     pr_recut_reply(['ok' => true, 'bad' => (bool)$set['bad']]);
 }
 
+if ($do === 'delete') {
+    if ($region < 0 || $seen === null) {
+        pr_recut_reply(['error' => $explain('changed')]);
+    }
+    $del = pr_cutout_edit_delete($resource, $checksum, $region, $seen);
+    if (!$del['ok']) {
+        pr_recut_reply(['error' => $explain($del['error'])]);
+    }
+    pr_recut_reply(['ok' => true, 'deleted' => true]);
+}
+
 pr_recut_reply(['error' => $explain('invalid')], 400);

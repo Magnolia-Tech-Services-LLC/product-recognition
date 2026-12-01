@@ -189,6 +189,28 @@ if ($he_fake) {
                 }
                 return $out;
             }
+            if (str_starts_with($q, 'UPDATE product_suggestion SET region_index = region_index - 1')) {
+                if (!empty($he['suggestions'])) {
+                    foreach ($he['suggestions'] as &$s) {
+                        if ((int)$s['resource'] === (int)$v[0] && $s['region_index'] !== null && (int)$s['region_index'] > (int)$v[1]) {
+                            $s['region_index'] = (int)$s['region_index'] - 1;
+                        }
+                    }
+                    unset($s);
+                }
+                return [];
+            }
+            if (str_starts_with($q, "UPDATE product_bag_match SET state = 'superseded'")) {
+                if (!empty($he['matches'])) {
+                    foreach ($he['matches'] as &$m) {
+                        if (str_contains($q, 'seed_ref = ?') && (int)$m['seed_ref'] === (int)$v[0] && $m['state'] === 'open') {
+                            $m['state'] = 'superseded';
+                        }
+                    }
+                    unset($m);
+                }
+                return [];
+            }
             if (str_starts_with($q, 'DELETE FROM product_suggestion') || str_starts_with($q, 'UPDATE product_suggestion')
                 || str_starts_with($q, 'UPDATE product_bag_match')) {
                 return [];
@@ -249,6 +271,21 @@ if ($he_fake) {
             }
             if (str_starts_with($q, 'DELETE FROM product_cutout_edit WHERE ref = ?')) {
                 $he['edits'] = array_values(array_filter($he['edits'], static fn(array $e): bool => (int)$e['ref'] !== (int)$v[0]));
+                return [];
+            }
+            if (str_starts_with($q, 'DELETE FROM product_bag_tag WHERE ref = ?')) {
+                $he['tags'] = array_values(array_filter($he['tags'] ?? [], static fn(array $t): bool => (int)$t['ref'] !== (int)$v[0]));
+                return [];
+            }
+            if (str_starts_with($q, 'UPDATE product_bag_tag SET region_index = region_index - 1')) {
+                if (!empty($he['tags'])) {
+                    foreach ($he['tags'] as &$t) {
+                        if ((int)$t['resource'] === (int)$v[0] && (string)$t['file_checksum'] === (string)$v[1] && (int)$t['region_index'] > (int)$v[2]) {
+                            $t['region_index'] = (int)$t['region_index'] - 1;
+                        }
+                    }
+                    unset($t);
+                }
                 return [];
             }
             if (str_contains($q, 'FROM product_cutout_edit WHERE resource IN')) {
@@ -911,12 +948,14 @@ $he_allow = [
     'region_write' => [
         'pr_commit_regions_locked' => 'the one automatic writer: overlays human edits first',
         'pr_cutout_edit_apply_locked' => 'a person\'s single-cutout apply (pr_cutout_edit_apply_one)',
+        'pr_cutout_edit_delete' => 'a person deletes a human-added cutout (origin_bbox IS NULL)',
         'pr_regions_recompute' => 'DELETE only, and only after the has-edits branch returned (checked below)',
         'HookProduct_recognitionAllBeforedeleteresourcefromdb' => 'the resource really is deleted',
     ],
     'edit_write' => [
         'pr_cutout_edit_save' => 'a person saves or rolls back a recut',
         'pr_cutout_edit_set_bad' => 'a person marks a cutout bad or not bad',
+        'pr_cutout_edit_delete' => 'a person deletes a human-added cutout (origin_bbox IS NULL)',
         'HookProduct_recognitionAllBeforedeleteresourcefromdb' => 'the resource really is deleted',
     ],
     'mask_write' => [
@@ -1196,6 +1235,69 @@ if ($he_fake) {
              pr_recut_request(HE_REF, $prompt, $err) === null && is_string($err) && $err !== '');
 } else {
     pr_he_skip('pr_recut_request against a fake service (real database loaded)');
+}
+
+# --- Delete added cutout, auto-refresh, Exclude mode & live preview ----------------------
+$he_view_src = $he_read('hooks/view.php');
+pr_check('cutout UX: pages/recut.php wires do=delete to pr_cutout_edit_delete()',
+         str_contains($he_recut_page, "\$do === 'delete'")
+         && str_contains($he_recut_page, 'pr_cutout_edit_delete('));
+pr_check('cutout UX: view panel has Delete button for added cutouts, Exclude mode toggle, live cutout preview, and auto-reload on Add/Delete',
+         str_contains($he_view_src, 'pr-fix-delete')
+         && str_contains($he_view_src, 'pr-fix-mode')
+         && str_contains($he_view_src, 'pr-fix-result')
+         && str_contains($he_view_src, 'function reloadView()')
+         && str_contains($he_view_src, "post({'do': 'delete'})"));
+if ($he_fake) {
+    $he_reset();
+    $GLOBALS['he']['resources'][HE_REF] = HE_CS;
+    $auto_box = [0.05, 0.05, 0.40, 0.40];
+    $added_box = [0.50, 0.50, 0.90, 0.90];
+    pr_commit_regions(HE_REF, HE_CS, [$auto_box], ['AUTO-PNG'], null);
+    $added = pr_cutout_edit_save(HE_REF, HE_CS, -1, $added_box, ['v' => 1, 'box' => $added_box, 'points' => []], 'ADDED-PNG', 'm1', 1);
+    pr_check('delete: human-added cutout is appended at index 1', $added['ok'] && ($added['index'] ?? -1) === 1);
+    $deny_auto = pr_cutout_edit_delete(HE_REF, HE_CS, 0, $auto_box);
+    pr_check('delete: automatic cutout cannot be deleted (returns invalid)', !$deny_auto['ok'] && $deny_auto['error'] === 'invalid');
+    $del_added = pr_cutout_edit_delete(HE_REF, HE_CS, 1, $added_box);
+    $after_boxes = pr_decode_bboxes((string)($GLOBALS['he']['regions'][HE_REF]['bbox'] ?? ''));
+    pr_check('delete: human-added cutout is removed from product_cutout_edit, product_region, and mask file',
+             $del_added['ok']
+             && count($after_boxes) === 1
+             && pr_cutout_edit_iou($after_boxes[0], $auto_box) > 0.999
+             && !is_file(pr_mask_file(HE_REF, HE_CS, 1))
+             && $GLOBALS['he']['edits'] === []);
+
+    # Also test deleting index 0 of 2 human-added cutouts: masks, .trim, .fail, suggestions and seeds shift cleanly.
+    $he_reset();
+    $GLOBALS['he']['resources'][HE_REF] = HE_CS;
+    pr_commit_regions(HE_REF, HE_CS, [], [], null);
+    $box0 = [0.05, 0.05, 0.35, 0.35];
+    $box1 = [0.55, 0.55, 0.90, 0.90];
+    pr_cutout_edit_save(HE_REF, HE_CS, -1, $box0, ['v' => 1, 'box' => $box0, 'points' => []], 'PNG-ZERO', 'm1', 1);
+    pr_cutout_edit_save(HE_REF, HE_CS, -1, $box1, ['v' => 1, 'box' => $box1, 'points' => []], 'PNG-ONE', 'm1', 1);
+    file_put_contents(pr_mask_file(HE_REF, HE_CS, 0) . '.fail', '1');
+    $GLOBALS['he']['suggestions'] = [['resource' => HE_REF, 'region_index' => 1, 'state' => 'open']];
+    $GLOBALS['he']['tags'] = [
+        ['ref' => 10, 'resource' => HE_REF, 'file_checksum' => HE_CS, 'bbox' => json_encode($box0), 'region_index' => 0],
+        ['ref' => 11, 'resource' => HE_REF, 'file_checksum' => HE_CS, 'bbox' => json_encode($box1), 'region_index' => 1],
+    ];
+    $GLOBALS['he']['matches'] = [
+        ['seed_ref' => 10, 'state' => 'open'],
+        ['seed_ref' => 11, 'state' => 'open'],
+    ];
+    $del0 = pr_cutout_edit_delete(HE_REF, HE_CS, 0, $box0);
+    $boxes_after0 = pr_decode_bboxes((string)($GLOBALS['he']['regions'][HE_REF]['bbox'] ?? ''));
+    pr_check('delete(0 of 2): shifts mask/trim/fail, supersedes deleted seed matches, shifts surviving suggestion & seed indices',
+             $del0['ok']
+             && count($boxes_after0) === 1
+             && pr_cutout_edit_iou($boxes_after0[0], $box1) > 0.999
+             && @file_get_contents(pr_mask_file(HE_REF, HE_CS, 0)) === 'PNG-ONE'
+             && !is_file(pr_mask_file(HE_REF, HE_CS, 0) . '.fail')
+             && !is_file(pr_mask_file(HE_REF, HE_CS, 1))
+             && ($GLOBALS['he']['suggestions'][0]['region_index'] ?? -1) === 0
+             && count($GLOBALS['he']['tags']) === 1 && ($GLOBALS['he']['tags'][0]['ref'] ?? 0) === 11 && ($GLOBALS['he']['tags'][0]['region_index'] ?? -1) === 0
+             && ($GLOBALS['he']['matches'][0]['state'] ?? '') === 'superseded'
+             && ($GLOBALS['he']['matches'][1]['state'] ?? '') === 'open');
 }
 
 echo "human edit selfcheck done\n";
