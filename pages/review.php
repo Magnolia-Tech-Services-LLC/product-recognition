@@ -91,13 +91,14 @@ if ($action !== '' && enforcePostRequest(false)) {
             $pin_cs = (string)getval('file_checksum', '');
             $pin_box = (string)getval('bbox', '');
             $leaves = pr_leaf_models();
-            $pin_node = pr_bind_catalog_model($pin_model, $leaves);
-            if ($pin_model !== '' || $pin_cw !== '') {
-                pr_apply_catalog_pick($resource, $pin_model, $pin_cw, (int)$userref, pr_catalog_picker_rows(), '', $pin_region);
-            }
+            $pin_bind = pr_product_field_is_flat() ? pr_reference_label($pin_model) : $pin_model;
+            $pin_node = pr_bind_catalog_model($pin_bind, $leaves);
             $pin_res = $pin_node !== null ? pr_operator_pin($resource, (int)$pin_node, (int)$userref, $pin_region) : 'none';
+            $bag_saved = false;
             if ($pin_cw !== '' && $pin_cs !== '' && $pin_box !== '' && pr_bag_enabled()) {
-                $status = 'seed_' . pr_bag_save_tag($resource, $pin_region, $pin_model, $pin_cw, (int)$userref, $pin_cs, $pin_box);
+                $bag_res = pr_bag_save_tag($resource, $pin_region, $pin_model, $pin_cw, (int)$userref, $pin_cs, $pin_box);
+                $bag_saved = $bag_res === 'saved';
+                $status = 'seed_' . $bag_res;
             } else {
                 $pin_map = [
                     'pinned' => 'ref_pinned',
@@ -106,6 +107,9 @@ if ($action !== '' && enforcePostRequest(false)) {
                     'none' => 'ref_need_model',
                 ];
                 $status = $pin_map[$pin_res] ?? 'ref_failed';
+            }
+            if (($pin_res === 'pinned' || $pin_res === 'kept' || $bag_saved) && ($pin_model !== '' || $pin_cw !== '')) {
+                pr_apply_catalog_pick($resource, $pin_model, $pin_cw, (int)$userref, pr_catalog_picker_rows(), '', $pin_region);
             }
         }
     } elseif ($action === 'cutout_bad') {
@@ -172,9 +176,9 @@ $colorway_field = (int)($product_recognition_colorway_field ?? 0);
 $colorway_leaves = ($tab === 'bags' || $colorway_field <= 0) ? [] : array_values(pr_field_leaves($colorway_field));
 $colorway_by_res = [];
 if ($tab !== 'bags' && $resource_ids !== [] && $colorway_field > 0) {
-    $ph = ps_param_holder($resource_ids);
+    $ph = ps_param_insert(count($resource_ids));
     $cw_rows = ps_query(
-        "SELECT rn.resource, n.name FROM resource_node rn JOIN node n ON n.ref = rn.node WHERE rn.resource IN ($ph) AND n.resource_type_field = ? ORDER BY n.ref ASC",
+        "SELECT rn.resource, n.name FROM resource_node rn JOIN node n ON n.ref = rn.node WHERE rn.resource IN ($ph) AND n.resource_type_field = ? AND NOT EXISTS (SELECT 1 FROM node ch WHERE ch.parent = n.ref) ORDER BY n.ref ASC",
         array_merge(ps_param_fill($resource_ids, 'i'), ['i', $colorway_field])
     );
     foreach ($cw_rows as $cwr) {
@@ -310,7 +314,7 @@ if (isset($review_notices[$review_status]) && isset($lang[$review_notices[$revie
             $by_cutout[$rkey][] = $s;
         }
         $view_url = generateURL($baseurl . '/pages/view.php', ['ref' => (int)$resource_ref]);
-        $cur_cw = $colorway_by_res[$resource_ref] ?? '';
+        $cur_cw = count($live_idxs) <= 1 ? ($colorway_by_res[$resource_ref] ?? '') : '';
         foreach ($by_cutout as $rkey => $cut_rows) {
             $row_region = $rkey === 'whole' ? null : (int)$rkey;
             $thumb_region = ($row_region !== null && isset($res_boxes[$row_region]) && !in_array($row_region, $res_bad, true))
@@ -334,7 +338,10 @@ if (isset($review_notices[$review_status]) && isset($lang[$review_notices[$revie
             $can_seed_here = $bag_ready && $thumb_region !== null && $res_checksum !== '' && $seed_box !== [];
             $has_live_box = $thumb_region !== null && $res_checksum !== '' && $seed_box !== [];
             $top_model = trim((string)($cut_rows[0]['model_name'] ?? ''));
-            $facets = $top_model !== '' ? pr_identity_for_reference_label($top_model) : ['family' => '', 'subclass' => '', 'subclass2' => ''];
+            $facet_identity = $top_model !== '' ? pr_identity_for_reference_label($top_model) : null;
+            $facets = $facet_identity !== null
+                ? pr_facets_from_identity($facet_identity)
+                : ['family' => '', 'subclass' => '', 'subclass2' => '', 'category' => ''];
             $is_base_model = $top_model !== '' && $facets['family'] !== '' && $facets['subclass'] === '' && $facets['subclass2'] === '';
             ?>
         <div class="pr-rev-card">

@@ -65,18 +65,19 @@ if (enforcePostRequest(false)) {
         $posted_cs = (string)getval("file_checksum", "");
         $posted_box = (string)getval("bbox", "");
         $leaves = pr_leaf_models();
-        $model_node = pr_bind_catalog_model($model_text, $leaves);
+        $bind_text = pr_product_field_is_flat() ? pr_reference_label($model_text) : $model_text;
+        $model_node = pr_bind_catalog_model($bind_text, $leaves);
         if ($model_node === null) {
             $tagged = pr_resource_model_leaves($resource);
             $model_node = count($tagged) === 1 ? $tagged[0] : 0;
         }
         $bag_model = $model_text !== '' ? $model_text : ($model_node > 0 && isset($leaves[$model_node]) ? (string)$leaves[$model_node] : '');
-        if ($bag_model !== '' || $colorway_text !== '') {
-            pr_apply_catalog_pick($resource, $bag_model, $colorway_text, (int)$userref, pr_catalog_picker_rows(), '', $region);
-        }
         $status = pr_operator_pin($resource, (int)$model_node, (int)$userref, $region);
         if ($colorway_text !== '' && $posted_cs !== '' && $posted_box !== '' && pr_bag_enabled()) {
             $bag_status = pr_bag_save_tag($resource, $region, $bag_model, $colorway_text, (int)$userref, $posted_cs, $posted_box);
+        }
+        if (($status === 'pinned' || $status === 'kept' || $bag_status === 'saved') && ($bag_model !== '' || $colorway_text !== '')) {
+            pr_apply_catalog_pick($resource, $bag_model, $colorway_text, (int)$userref, pr_catalog_picker_rows(), '', $region);
         }
     }
 }

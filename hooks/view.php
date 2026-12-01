@@ -1201,7 +1201,7 @@ function HookProduct_recognitionViewCustompanels()
                         if (resultImg && r.mask_url) { resultImg.src = r.mask_url; }
                         var resId = panel && panel.getAttribute ? panel.getAttribute('data-pr-resource') : '';
                         if (resId && r.mask_url) {
-                            document.querySelectorAll('img[data-pr-review-thumb="' + resId + '"][data-pr-review-region="' + region + '"], img[data-pr-review-thumb="' + resId + '"][data-pr-review-region=""]').forEach(function (im) {
+                            document.querySelectorAll('img[data-pr-review-thumb="' + resId + '"][data-pr-review-region="' + region + '"]').forEach(function (im) {
                                 im.src = r.mask_url;
                             });
                         }
