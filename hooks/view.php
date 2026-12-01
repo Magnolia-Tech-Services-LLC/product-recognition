@@ -573,6 +573,18 @@ function HookProduct_recognitionViewCustompanels()
                             </form>
                             <?php } ?>
                             <?php } ?>
+                            <?php if ($fix_live && empty($row['fallback']) && isset($fix_boxes[(int)$row['region']])) {
+                                $del_r = (int)$row['region'];
+                                $del_do = !empty($fix_added[$del_r]) ? 'delete' : 'bad'; ?>
+                            <form class="pr-row-delete-form" onsubmit="return false;" style="display:inline;" data-do="<?php echo escape($del_do); ?>">
+                                <?php generateFormToken('pr_cutout_edit'); ?>
+                                <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
+                                <input type="hidden" name="region" value="<?php echo $del_r; ?>" />
+                                <input type="hidden" name="file_checksum" value="<?php echo escape($checksum); ?>" />
+                                <input type="hidden" name="bbox" value="<?php echo escape(json_encode($fix_boxes[$del_r])); ?>" />
+                                <button type="button" class="pr-row-delete-btn"><?php echo escape($lang['product_recognition_recut_delete']); ?></button>
+                            </form>
+                            <?php } ?>
                         </td>
                     </tr>
                         <?php } else { ?>
@@ -641,6 +653,18 @@ function HookProduct_recognitionViewCustompanels()
                                 <button type="submit"><?php echo escape($lang[$pr_label]); ?></button>
                             </form>
                             <?php } ?>
+                            <?php } ?>
+                            <?php if ($fix_live && empty($row['fallback']) && isset($fix_boxes[(int)$row['region']])) {
+                                $del_r = (int)$row['region'];
+                                $del_do = !empty($fix_added[$del_r]) ? 'delete' : 'bad'; ?>
+                            <form class="pr-row-delete-form" onsubmit="return false;" style="display:inline;" data-do="<?php echo escape($del_do); ?>">
+                                <?php generateFormToken('pr_cutout_edit'); ?>
+                                <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
+                                <input type="hidden" name="region" value="<?php echo $del_r; ?>" />
+                                <input type="hidden" name="file_checksum" value="<?php echo escape($checksum); ?>" />
+                                <input type="hidden" name="bbox" value="<?php echo escape(json_encode($fix_boxes[$del_r])); ?>" />
+                                <button type="button" class="pr-row-delete-btn"><?php echo escape($lang['product_recognition_recut_delete']); ?></button>
+                            </form>
                             <?php } ?>
                         </td>
                     </tr>
@@ -1226,6 +1250,32 @@ function HookProduct_recognitionViewCustompanels()
             layout();
         }
         document.querySelectorAll('details.pr-fix').forEach(bind);
+        document.querySelectorAll('form.pr-row-delete-form').forEach(function (df) {
+            if (df.getAttribute('data-bound') === '1') { return; }
+            df.setAttribute('data-bound', '1');
+            var btn = df.querySelector('.pr-row-delete-btn');
+            if (!btn) { return; }
+            btn.addEventListener('click', function () {
+                btn.disabled = true;
+                var fd = new FormData(df);
+                fd.set('do', df.getAttribute('data-do') || 'bad');
+                fetch(cfg.url, {method: 'POST', body: fd, credentials: 'same-origin', headers: {'Accept': 'application/json'}})
+                    .then(function (res) { return res.json(); })
+                    .then(function (r) {
+                        if (!r || !r.ok) { btn.disabled = false; return; }
+                        var p = df.closest('.pr-panel');
+                        var viewUrl = p && p.getAttribute ? p.getAttribute('data-pr-view-url') : '';
+                        var inModal = p && p.getAttribute && p.getAttribute('data-pr-in-modal') === '1';
+                        if (viewUrl && inModal && typeof ModalLoad === 'function') {
+                            var a = document.createElement('a'); a.href = viewUrl; ModalLoad(a, true);
+                        } else if (viewUrl && typeof CentralSpaceLoad === 'function') {
+                            CentralSpaceLoad(viewUrl, true);
+                        } else {
+                            window.location.reload();
+                        }
+                    }, function () { btn.disabled = false; });
+            });
+        });
         document.querySelectorAll('form.pr-restore-form').forEach(function (rf) {
             if (rf.getAttribute('data-bound') === '1') { return; }
             rf.setAttribute('data-bound', '1');
