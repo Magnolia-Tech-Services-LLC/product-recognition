@@ -226,9 +226,13 @@ if ($he_fake) {
                 return [];
             }
             if (str_starts_with($q, 'UPDATE product_cutout_edit SET bbox = ?, prompt = ?')) {
+                # A recut writes bad = 0 literally (a person's recut clears "bad"); a rollback restores bad from a param.
+                $restores = str_contains($q, 'bad = ?');
                 foreach ($he['edits'] as &$e) {
-                    if ((int)$e['ref'] === (int)$v[5]) {
-                        [$e['bbox'], $e['prompt'], $e['model'], $e['mask_png'], $e['user']] = [$v[0], $v[1], $v[2], $v[3], $v[4]];
+                    if ((int)$e['ref'] === (int)$v[$restores ? 6 : 5]) {
+                        [$e['bbox'], $e['prompt'], $e['model'], $e['mask_png']] = [$v[0], $v[1], $v[2], $v[3]];
+                        $e['bad'] = $restores ? (int)$v[4] : 0;
+                        $e['user'] = $v[$restores ? 5 : 4];
                     }
                 }
                 unset($e);
@@ -835,6 +839,32 @@ if (!$he_fake) {
     pr_cutout_edit_set_bad(HE_REF, HE_CS, 0, false, 5, $he_H2);
     pr_check('set_bad: unmarking a recut cutout keeps the edit row and its mask (only bad goes back to 0)',
              count($GLOBALS['he']['edits']) === 1 && $GLOBALS['he']['edits'][0]['mask_png'] === 'PNG-TWO' && (int)$GLOBALS['he']['edits'][0]['bad'] === 0);
+    # A person's recut clears "bad" on that cutout; a failed apply puts the bad flag back with the rest of the row.
+    pr_cutout_edit_set_bad(HE_REF, HE_CS, 0, true, 5, $he_H2);
+    $he_H3 = [0.09, 0.14, 0.26, 0.86];
+    $he_block(true);
+    $res = pr_cutout_edit_save(HE_REF, HE_CS, 0, $he_H3, $he_prompt, 'PNG-THREE', 'm3', 6, $he_H2);
+    pr_check('save: a failed recut of a bad cutout leaves it bad with its old mask',
+             !$res['ok'] && (int)$GLOBALS['he']['edits'][0]['bad'] === 1 && $GLOBALS['he']['edits'][0]['mask_png'] === 'PNG-TWO'
+             && pr_cutout_bad_map([HE_REF]) === [HE_REF => [0]]);
+    $he_block(false);
+    $res = pr_cutout_edit_save(HE_REF, HE_CS, 0, $he_H3, $he_prompt, 'PNG-THREE', 'm3', 6, $he_H2);
+    pr_check('save: a recut clears "bad cutout" on that cutout (bad map empty, mask replaced)',
+             $res['ok'] && (int)$GLOBALS['he']['edits'][0]['bad'] === 0 && $GLOBALS['he']['edits'][0]['mask_png'] === 'PNG-THREE'
+             && pr_cutout_bad_map([HE_REF]) === []);
+    pr_check('save: the clearing is in the recut SQL itself, not a later step',
+             str_contains($he_fn($he_read('include/product_recognition_cutout_edit.php'), 'pr_cutout_edit_save'), 'mask_png = ?, bad = 0'));
+    $he_before = count($GLOBALS['he']['log'] ?? []);
+    pr_cutout_edit_set_bad(HE_REF, HE_CS, 0, true, 5, $he_H3);
+    $he_sug = array_filter(array_slice($GLOBALS['he']['log'] ?? [], $he_before), static fn(array $l): bool => str_starts_with($l[0], 'DELETE product_suggestion'));
+    pr_check('set_bad: marking a cutout bad deletes that cutout\'s open per-bag suggestions', count($he_sug) === 1);
+    $he_before = count($GLOBALS['he']['log'] ?? []);
+    pr_cutout_edit_set_bad(HE_REF, HE_CS, 0, false, 5, $he_H3);
+    pr_check('set_bad: unmarking deletes no suggestions',
+             array_filter(array_slice($GLOBALS['he']['log'] ?? [], $he_before), static fn(array $l): bool => str_starts_with($l[0], 'DELETE product_suggestion')) === []);
+    pr_check('recut.php: mask URL version carries the file size as well as the mtime (same-second recuts)',
+             str_contains($he_read('pages/recut.php'), "filesize(\$mask)"));
+    $he_H2 = $he_H3;
     pr_check('set_bad: an index that does not exist is "changed"; a photo whose file changed is "changed"',
              pr_cutout_edit_set_bad(HE_REF, HE_CS, 7, true, 5)['error'] === 'changed'
              && pr_cutout_edit_set_bad(HE_REF, 'ffff0000', 0, true, 5)['error'] === 'changed');
