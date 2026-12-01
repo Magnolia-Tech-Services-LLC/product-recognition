@@ -42,6 +42,13 @@ if (enforcePostRequest(false)) {
         (int)getval("region", 0),
         $family_text
     );
+    if ($model_text !== "" && !$nomatch) {
+        $bind_text = pr_product_field_is_flat() ? pr_reference_label($model_text) : $model_text;
+        $applied_node = pr_bind_catalog_model($bind_text, pr_leaf_models());
+        if ($applied_node !== null) {
+            pr_close_open_suggestions_for_region($resource, (int)getval("region", 0), (int)$userref, $applied_node);
+        }
+    }
     $model_changed = $plan["add_model"] || $plan["replace_model"];
     $color_changed = $plan["add_colorway"] || $plan["replace_colorway"];
     $collab_changed = $plan["add_collab"] || $plan["replace_collab"];

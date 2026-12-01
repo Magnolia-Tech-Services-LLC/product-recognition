@@ -78,6 +78,9 @@ if (enforcePostRequest(false)) {
         }
         if (($status === 'pinned' || $status === 'kept' || $bag_status === 'saved') && ($bag_model !== '' || $colorway_text !== '')) {
             pr_apply_catalog_pick($resource, $bag_model, $colorway_text, (int)$userref, pr_catalog_picker_rows(), '', $region);
+            if ($model_node > 0) {
+                pr_close_open_suggestions_for_region($resource, $region, (int)$userref, (int)$model_node);
+            }
         }
     }
 }
