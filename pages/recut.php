@@ -43,7 +43,7 @@ $explain = static fn(string $code): string => $errors[$code] ?? $errors['write']
 $mask_url = static function (int $index) use ($resource, $checksum, $baseurl): string {
     $mask = pr_mask_file($resource, $checksum, $index);
     clearstatcache(true, $mask);
-    $mtime = @filemtime($mask);
+    $mtime = pr_quiet_read(static fn() => filemtime($mask));
     return generateURL($baseurl . '/plugins/product_recognition/pages/mask.php', [
         'ref' => $resource,
         'i' => $index,

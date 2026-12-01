@@ -516,7 +516,8 @@ function pr_cutout_edit_apply_locked(int $ref, string $checksum, int $index, arr
     }
     $mask = pr_mask_file($ref, $checksum, $index);
     if (!pr_write_mask_bytes($mask, $png)) {
-        logScript("product_recognition: human mask write failed for resource $ref region $index");
+        $msg = "product_recognition: human mask write failed for resource $ref region $index";
+        PHP_SAPI === 'cli' && function_exists('logScript') ? logScript($msg) : error_log($msg);
         return ['ok' => false, 'error' => 'write'];
     }
     # "-" keeps --regions-recut-studio from re-trimming (and so overwriting) a human mask.

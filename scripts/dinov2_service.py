@@ -702,7 +702,7 @@ def recut_endpoint(image: UploadFile = File(...), prompt: str = Form(...)):
     """Human-prompted cutout: SAM2 only. `prompt` is a JSON string, see
     segment_products.parse_prompt. Returns {bbox, png_base64, model}."""
     try:
-        from segment_products import SegmenterUnavailable, parse_prompt, recut
+        from segment_products import EmptyMask, SegmenterUnavailable, parse_prompt, recut
     except ImportError as e:
         print(f"Segmenter unavailable: {e}")
         raise HTTPException(status_code=503, detail="Segmenter unavailable") from e
@@ -725,7 +725,7 @@ def recut_endpoint(image: UploadFile = File(...), prompt: str = Form(...)):
     except SegmenterUnavailable as e:
         print(f"Segmenter unavailable: {e}")
         raise HTTPException(status_code=503, detail="Segmenter unavailable") from e
-    except ValueError as e:   # prompt rejected or empty mask: the caller can fix it
+    except EmptyMask as e:   # empty mask: the caller can fix the prompt
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         print(f"Recut error: {e}")

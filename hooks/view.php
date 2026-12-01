@@ -245,7 +245,7 @@ function HookProduct_recognitionViewCustompanels()
                                 'ref' => (int)$ref,
                                 'i' => (int)$row['region'],
                                 'c' => substr($checksum, 0, 12),
-                                'v' => (int)@filemtime($mask),
+                                'v' => (int)pr_quiet_read(static fn() => filemtime($mask)),
                             ];
                             if (!empty($k)) {
                                 $mask_params['k'] = $k;

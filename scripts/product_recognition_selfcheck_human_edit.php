@@ -776,7 +776,6 @@ if (!$he_fake) {
     $he_blocked = pr_mask_dir();
     $he_block = static function (bool $on) use ($he_blocked): void {
         # A regular file where the mask directory should be (the real one set aside): the mask write fails, nothing else does.
-        error_reporting($on ? 0 : E_ALL);
         if ($on) {
             if (is_dir($he_blocked)) {
                 rename($he_blocked, $he_blocked . '.aside');
@@ -791,9 +790,15 @@ if (!$he_fake) {
         }
     };
     $he_block(true);
+    $he_warned = false;
+    set_error_handler(static function () use (&$he_warned): bool {
+        $he_warned = true;
+        return true;
+    });
     $res = pr_cutout_edit_save(HE_REF, HE_CS, 0, $he_H, $he_prompt, 'PNG-ONE', 'm1', 3, $he_A);
-    pr_check('save: a failed apply of a NEW edit rolls the inserted row back and leaves the stored boxes alone',
-             !$res['ok'] && $res['error'] === 'write' && $GLOBALS['he']['edits'] === []
+    restore_error_handler();
+    pr_check('save: a failed apply of a NEW edit rolls the inserted row back with no PHP warning and leaves the stored boxes alone',
+             !$he_warned && !$res['ok'] && $res['error'] === 'write' && $GLOBALS['he']['edits'] === []
              && pr_decode_bboxes($GLOBALS['he']['regions'][HE_REF]['bbox']) === [$he_A, $he_B]);
     $he_block(false);
     $res = pr_cutout_edit_save(HE_REF, HE_CS, 0, $he_H, $he_prompt, 'PNG-ONE', 'm1', 3, $he_A);
@@ -976,6 +981,9 @@ pr_check('structural guard: the resource delete hook removes the edit rows (a de
 $he_cli = $he_read('scripts/product_recognition_cli.php');
 pr_check('structural guard: the CLI --regions mode calls pr_regions_recompute and keeps no delete of its own',
          str_contains($he_cli, 'pr_regions_recompute(') && !preg_match('/DELETE\s+FROM\s+product_region/i', $he_cli));
+pr_check('structural guard: pr_cutout_edit_apply_locked gates logScript on CLI so web JSON replies stay clean',
+         str_contains($he_fn($he_edit_src, 'pr_cutout_edit_apply_locked'), "PHP_SAPI === 'cli'")
+         && !str_contains($he_fn($he_edit_src, 'pr_cutout_edit_apply_locked'), 'logScript("'));
 
 # =================================================================================================
 # 6. Bad cutouts

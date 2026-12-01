@@ -261,6 +261,10 @@ sp._sam_prompt = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
 sp._models["sam"] = FakeSAM()
 check("endpoint: an unexpected error is 500 with no detail leak",
       (lambda x: x.status_code == 500 and "boom" not in x.text)(client.post("/recut", files=files, data={"prompt": good})))
+sp._sam_prompt = lambda *a, **k: (_ for _ in ()).throw(ValueError("secret internal"))
+sp._models["sam"] = FakeSAM()
+check("endpoint: an unexpected ValueError is 500 with no detail leak",
+      (lambda x: x.status_code == 500 and "secret" not in x.text)(client.post("/recut", files=files, data={"prompt": good})))
 sp._sam_prompt = real_prompt
 
 orig_loaded = sp._sam_loaded

@@ -584,7 +584,7 @@ function pr_studio_trim_marker(string $mask): string
 
 function pr_mark_studio_trim(string $mask, string $version = PR_STUDIO_TRIM_VERSION): void
 {
-    @file_put_contents(pr_studio_trim_marker($mask), $version);
+    pr_quiet_read(static fn() => file_put_contents(pr_studio_trim_marker($mask), $version));
 }
 
 /**
@@ -853,9 +853,7 @@ function pr_mask_dir(): string
 
 function pr_unlink(string $path): void
 {
-    if (is_file($path)) {
-        unlink($path);
-    }
+    pr_quiet_read(static fn() => is_file($path) && unlink($path));
 }
 
 function pr_mask_file(int $ref, string $checksum, int $index = 0): string
@@ -917,13 +915,14 @@ function pr_write_mask_bytes(string $dest, string $bytes): bool
         return false;
     }
     $dir = dirname($dest);
-    if (!is_dir($dir) && !mkdir($dir, 0777, true) && !is_dir($dir)) {
+    if (!is_dir($dir) && !pr_quiet_read(static fn() => mkdir($dir, 0777, true)) && !is_dir($dir)) {
         return false;
     }
     # A unique temp name in the same directory: two writers of one mask (web recut, nightly) must not share a file.
     # (Not tempnam: it makes the file 0600, and the web user must read the mask the CLI wrote.)
     $tmp = $dest . '.' . bin2hex(random_bytes(6)) . '.tmp';
-    if (file_put_contents($tmp, $bytes) === false || !rename($tmp, $dest)) {
+    if (pr_quiet_read(static fn() => file_put_contents($tmp, $bytes)) === false
+        || !pr_quiet_read(static fn() => rename($tmp, $dest))) {
         pr_unlink($tmp);
         return false;
     }
