@@ -4,7 +4,8 @@
  * nobody has tagged a bag yet. The decisions are pure functions (selfcheck:
  * scripts/product_recognition_selfcheck_metadata_seeds.php); the loaders and the CLI wrappers are below them.
  *
- * A photo seeds one bag only when its metadata cannot be read two ways: one Colorway leaf (not a mystery bag),
+ * A photo seeds one bag only when its metadata cannot be read two ways: one Colorway leaf (not a mystery bag, and
+ * a colorway the product catalog sells: the Colorway field also holds Dropbox folder names such as "JPEG WEB"),
  * one Name leaf that the pixels can tell apart, and one current cutout. The rows are written by
  * pr_bag_import_tags, the same validation and insert path as --import-bag-tags, with user
  * PR_BAG_METADATA_SEED_USER so --unseed-metadata-bag-tags can remove exactly them.
@@ -18,7 +19,7 @@ include_once __DIR__ . '/product_recognition_view.php';
 const PR_METADATA_SEED_PER_PAIR = 10;
 
 /** The funnel steps, in the order the filters run. */
-const PR_METADATA_SEED_STEPS = ['live', 'one_colorway', 'not_mystery', 'one_name', 'leaf_model', 'not_withheld',
+const PR_METADATA_SEED_STEPS = ['live', 'one_colorway', 'not_mystery', 'in_catalog', 'one_name', 'leaf_model', 'not_withheld',
                                 'labels_bind', 'one_cutout', 'not_ignored', 'no_seed'];
 
 /**
@@ -49,7 +50,8 @@ function pr_metadata_seed_is_studio(array $paths): bool
  * @param list<array{resource:int,checksum:string,colorways:list<int>,names:list<int>,stamp:?string,bbox:string,seeded:bool,auto:list<array<string,mixed>>,feature:?array<string,mixed>}> $photos
  *        colorways and names are the photo's leaf nodes of the two fields; auto is pr_bag_auto_written() for the
  *        photo; feature is its region 0 feature row for the current file (null: none yet)
- * @param array{colorway_names:array<int,string>,is_leaf_model:callable(int):bool,withheld:array<int,true>,binds:callable(int,int):bool} $deps
+ * @param array{colorway_names:array<int,string>,catalog_colorways:array<string,true>,is_leaf_model:callable(int):bool,withheld:array<int,true>,binds:callable(int,int):bool} $deps
+ *        catalog_colorways: pr_metadata_seed_catalog_colorways(), folded
  * @return array{counts:array<string,int>,candidates:list<array{resource:int,checksum:string,name_node:int,colorway_node:int,bbox:list<float>}>}
  */
 function pr_metadata_seed_filter(array $photos, array $deps): array
@@ -63,10 +65,15 @@ function pr_metadata_seed_filter(array $photos, array $deps): array
         }
         $counts['one_colorway']++;
         $colorway = (int)$photo['colorways'][0];
-        if (pr_sheet_colorway_lookup_name((string)($deps['colorway_names'][$colorway] ?? '')) === null) {
+        $cw_name = pr_sheet_colorway_lookup_name((string)($deps['colorway_names'][$colorway] ?? ''));
+        if ($cw_name === null) {
             continue;
         }
         $counts['not_mystery']++;
+        if (!isset($deps['catalog_colorways'][pr_fold_label($cw_name)])) {
+            continue;
+        }
+        $counts['in_catalog']++;
         if (count($photo['names']) !== 1) {
             continue;
         }
@@ -108,6 +115,29 @@ function pr_metadata_seed_filter(array $photos, array $deps): array
                          'colorway_node' => $colorway, 'bbox' => array_map('floatval', array_values((array)$boxes[0]))];
     }
     return ['counts' => $counts, 'candidates' => $candidates];
+}
+
+/**
+ * The colorways the product catalog sells, folded, after the sheet's normalisation (Canada suffix, aliases).
+ * Mystery and slash colorways are left out: neither binds to one leaf.
+ *
+ * @param list<string> $colorway_texts product_catalog.colorway_text values
+ * @return array<string,true>
+ */
+function pr_metadata_seed_catalog_colorways(array $colorway_texts): array
+{
+    $out = [];
+    foreach ($colorway_texts as $text) {
+        $text = trim((string)$text);
+        if ($text === '' || str_contains($text, '/')) {
+            continue;
+        }
+        $name = pr_sheet_colorway_lookup_name($text);
+        if ($name !== null && pr_fold_label($name) !== '') {
+            $out[pr_fold_label($name)] = true;
+        }
+    }
+    return $out;
 }
 
 /**
@@ -218,6 +248,8 @@ function pr_metadata_seed_run(int $per_pair, bool $dry_run): array
     $flat = pr_product_field_is_flat();
     $deps = [
         'colorway_names' => $colorways,
+        'catalog_colorways' => pr_metadata_seed_catalog_colorways(array_column(
+            ps_query("SELECT DISTINCT colorway_text FROM product_catalog WHERE colorway_text <> ''"), 'colorway_text')),
         'is_leaf_model' => static function (int $node) use (&$is_leaf): bool {
             return $is_leaf[$node] ??= pr_is_leaf_model($node);
         },
@@ -381,7 +413,8 @@ function pr_metadata_seed_unseed(bool $dry_run): array
 function pr_metadata_seed_report(array $r, int $per_pair, bool $dry_run): array
 {
     $label = ['live' => 'active photos of a configured resource type', 'one_colorway' => 'exactly one Colorway leaf',
-              'not_mystery' => 'not a mystery colorway', 'one_name' => 'exactly one Name leaf',
+              'not_mystery' => 'not a mystery colorway', 'in_catalog' => 'colorway is in the product catalog',
+              'one_name' => 'exactly one Name leaf',
               'leaf_model' => 'Name is a leaf model', 'not_withheld' => 'not never-auto-apply',
               'labels_bind' => 'Name and Colorway bind by label', 'one_cutout' => 'current cutouts, exactly one box',
               'not_ignored' => 'not a seed the matcher would ignore', 'no_seed' => 'no seed yet'];

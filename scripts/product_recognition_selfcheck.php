@@ -246,7 +246,8 @@ foreach ($splits as $sku => $want) {
 # pr_sync_catalog never deletes, so the stored count only grows - a parse that comes back
 # smaller means poppler's -layout output or the sheet itself changed shape underneath us,
 # which is the failure that would otherwise look like "nothing to update".
-$stored = (int)ps_value("SELECT COUNT(*) AS value FROM product_catalog", array(), 0);
+# Only rows from the SKU sheet resource count: the Master Product List import adds rows with source_resource 0.
+$stored = (int)ps_value("SELECT COUNT(*) AS value FROM product_catalog WHERE source_resource <> 0", array(), 0);
 if ($stored > 0) {
     $source = pr_catalog_source();
     $yield = ($source === null) ? 0 : count($source['rows']);
