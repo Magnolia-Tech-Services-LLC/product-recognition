@@ -835,7 +835,7 @@ pr_check("wiring: the picker's colorway select keeps the photo-level default (de
          && str_contains($bag_view_src, "\$pre['colorway_text'] === \$cw_name ? ' selected'")
          && str_contains($bag_view_src, 'data-initial="<?php echo escape($pre[\'colorway_text\']); ?>"')
          && str_contains($bag_view_src, "color.value !== color.getAttribute('data-initial')")
-         && str_contains($bag_view_src, 'id="<?php echo escape($picker_id); ?>-bag-colorway"'));
+         && str_contains($bag_view_src, 'id="<?php echo escape($picker_id); ?>-pin-colorway"'));
 $bag_lang_src = $bag_src('languages/en.php');
 pr_check("wiring: nit round: the view panel knows the identity-notice status, the reject notice names the colorway, and no text promises a later automatic step",
          str_contains($bag_src('hooks/view.php'), "'bag_applied_identity' => 'product_recognition_bag_applied_identity'")
@@ -1070,7 +1070,7 @@ pr_check("wiring: the bags tab loads the leaf lists and access once, leaves pr_o
 pr_check("wiring: the panel hides the seed form and buttons on a photo that is not live, and a multi-cutout photo's seed form does not use the photo-level colorway",
          str_contains($bag_src('hooks/view.php'), '$bag_live = $bag_cuts !== null') && str_contains($bag_src('hooks/view.php'), "empty(\$row['fallback']) && \$bag_live")
          && preg_match('/\$region_count > 1 && \$bag_live.*?pr_picker_preselect\(\$row_model_text, \(string\)\$row\[.colorway.\], \$catalog\)/s', $bag_src('hooks/view.php')) === 1
-         && preg_match('/name="model_text"\s+id="<\?php echo escape\(\$picker_id\); \?>-bag-model"\s+<\?php echo \$region_count > 1.*?\?>\s+value="<\?php echo escape\(\$bag_pre\[/s', $bag_src('hooks/view.php')) === 1);
+         && preg_match('/name="model_text"\s+id="<\?php echo escape\(\$picker_id\); \?>-pin-model"\s+<\?php echo \$region_count > 1.*?\?>\s+value="<\?php echo escape\(\$can_seed_pin \? \$bag_pre\[/s', $bag_src('hooks/view.php')) === 1);
 
 # --- forms: the AJAX post never sends the clicked button -----------------------------------
 $bag_view = $bag_src('hooks/view.php');
@@ -1082,10 +1082,10 @@ pr_check("forms: no panel form names a submit button action, and suggestion Acce
          !preg_match('/<button[^>]*name="action"/', $bag_view)
          && str_contains($bag_view, "['accept' => 'product_recognition_accept', 'reject' => 'product_recognition_reject']")
          && preg_match_all('/<input type="hidden" name="action" value="<\\?php echo escape\\(\\$pr_action\\)/', $bag_view) === 2);
-pr_check("forms: the panel's Apply form does not carry a seed (only the Save as seed bag form carries the file checksum and box)",
+pr_check("forms: the panel's Apply form does not carry a seed (only the unified Pin form carries the file checksum and box)",
          preg_match('/pr_catalog_apply.*?name="model_text"/s', $bag_view, $bag_apply_form) === 1
          && !str_contains($bag_apply_form[0], 'name="file_checksum"') && !str_contains($bag_apply_form[0], 'name="bbox"')
-         && preg_match('/pr_bag_tag.*?name="file_checksum".*?name="bbox"/s', $bag_view) === 1);
+         && preg_match('/class="pr-pin".*?name="file_checksum".*?name="bbox"/s', $bag_view) === 1);
 pr_check("panel: tells the person when the tables are missing instead of showing nothing",
          str_contains($bag_view, "pr_bag_disabled_reason() === 'tables'") && str_contains($bag_view, 'product_recognition_bag_no_tables'));
 

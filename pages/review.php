@@ -85,15 +85,25 @@ if ($action !== '' && enforcePostRequest(false)) {
         if ($resource <= 0 || !get_edit_access($resource)) {
             $status = 'denied';
         } else {
-            $status = 'seed_' . pr_bag_save_tag(
-                $resource,
-                (int)getval('region', 0),
-                trim((string)getval('model_text', '')),
-                trim((string)getval('colorway_text', '')),
-                (int)$userref,
-                (string)getval('file_checksum', ''),
-                (string)getval('bbox', '')
-            );
+            $pin_region = (int)getval('region', 0);
+            $pin_model = trim((string)getval('model_text', ''));
+            $pin_cw = trim((string)getval('colorway_text', ''));
+            $pin_cs = (string)getval('file_checksum', '');
+            $pin_box = (string)getval('bbox', '');
+            $leaves = pr_leaf_models();
+            $pin_node = pr_bind_catalog_model($pin_model, $leaves);
+            $pin_res = $pin_node !== null ? pr_operator_pin($resource, (int)$pin_node, (int)$userref, $pin_region) : 'none';
+            if ($pin_cw !== '' && $pin_cs !== '' && $pin_box !== '' && pr_bag_enabled()) {
+                $status = 'seed_' . pr_bag_save_tag($resource, $pin_region, $pin_model, $pin_cw, (int)$userref, $pin_cs, $pin_box);
+            } else {
+                $pin_map = [
+                    'pinned' => 'ref_pinned',
+                    'kept' => 'ref_kept',
+                    'need_cutout' => 'ref_need_cutout',
+                    'none' => 'ref_need_model',
+                ];
+                $status = $pin_map[$pin_res] ?? 'ref_failed';
+            }
         }
     } elseif ($action === 'cutout_bad') {
         if ($resource <= 0 || !get_edit_access($resource)) {
@@ -194,6 +204,11 @@ $review_notices = [
     'seed_need_cutout' => 'product_recognition_bag_need_cutout',
     'seed_bad_cutout' => 'product_recognition_bag_bad_cutout',
     'seed_failed' => 'product_recognition_review_failed',
+    'ref_pinned' => 'product_recognition_ref_pinned_ok',
+    'ref_kept' => 'product_recognition_ref_kept',
+    'ref_need_cutout' => 'product_recognition_ref_need_cutout',
+    'ref_need_model' => 'product_recognition_ref_need_model',
+    'ref_failed' => 'product_recognition_ref_failed',
     'cutout_deleted' => 'product_recognition_recut_deleted',
     'cutout_changed' => 'product_recognition_recut_changed',
 ];
@@ -255,6 +270,17 @@ if (isset($review_notices[$review_status]) && isset($lang[$review_notices[$revie
             if ($r0['region_index'] !== null && isset($res_boxes[(int)$r0['region_index']]) && !in_array((int)$r0['region_index'], $res_bad, true)) {
                 $first_region = (int)$r0['region_index'];
                 break;
+            }
+        }
+        if ($first_region === null) {
+            $live_idxs = [];
+            foreach ($res_boxes as $idx => $b) {
+                if (!in_array((int)$idx, $res_bad, true)) {
+                    $live_idxs[] = (int)$idx;
+                }
+            }
+            if (count($live_idxs) === 1) {
+                $first_region = $live_idxs[0];
             }
         }
         $preview = get_resource_path($resource_ref, false, 'thm', false, 'jpg', true);
@@ -352,9 +378,7 @@ if (isset($review_notices[$review_status]) && isset($lang[$review_notices[$revie
                 <option value=""><?php echo escape($lang["product_recognition_pick_colorway"]); ?></option>
             </select>
             <button type="submit" name="action" value="catalog_apply"><?php echo escape($lang["product_recognition_apply"]); ?></button>
-            <?php if ($can_seed_here) { ?>
-            <button type="submit" name="action" value="bag_save"><?php echo escape($lang["product_recognition_bag_save"]); ?></button>
-            <?php } ?>
+            <button type="submit" name="action" value="bag_save" title="<?php echo escape($lang["product_recognition_bag_save_help"]); ?>"><?php echo escape($lang["product_recognition_pin"]); ?></button>
         </form>
             <?php
         }
