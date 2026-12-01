@@ -520,6 +520,90 @@ function pr_fold_label(string $name): string
 }
 
 /**
+ * Unique folded-name match against a node-id => name map. Zero or two hits is unbound.
+ */
+function pr_unique_folded_node(string $text, array $nodes): ?int
+{
+    $want = pr_fold_label($text);
+    if ($want === '') {
+        return null;
+    }
+    $hits = [];
+    foreach ($nodes as $id => $name) {
+        if (pr_fold_label((string)$name) === $want) {
+            $hits[] = (int)$id;
+        }
+    }
+    return count($hits) === 1 ? $hits[0] : null;
+}
+
+/**
+ * Sheet colorway spellings that mean a colorway already in the field. One place for them:
+ * folded sheet spelling => the Colorway leaf name it binds to. Add a line here, not a new
+ * Colorway leaf, when the client's sheet spells an existing colorway differently.
+ *
+ * "Canada Version" is not here: pr_sheet_colorway_lookup_name() strips that suffix first.
+ *
+ * @return array<string,string>
+ */
+function pr_sheet_colorway_aliases(): array
+{
+    return [
+        'matt black' => 'Matte Black',
+        'mossy oak original bottomland' => 'Mossy Oak Bottomland',
+        'friars brown' => 'Friars',
+        'friars blink 182' => 'Friars',
+    ];
+}
+
+/**
+ * The Colorway leaf name a sheet colorway should bind to, or null when it binds to none.
+ *
+ * Strips a trailing " - Canada Version" (the Canada row binds wherever the plain name does),
+ * then applies pr_sheet_colorway_aliases(). Mystery bags (Mystery, Mystery - Leather and the
+ * sheet's "Mistery - Leather") get a random colorway, so they return null and stay unbound.
+ */
+function pr_sheet_colorway_lookup_name(string $text): ?string
+{
+    $name = trim((string)preg_replace('/\s*-\s*Canada Version\s*$/i', '', $text));
+    $fold = pr_fold_label($name);
+    if (preg_match('/^m[iy]stery( leather)?$/', $fold)) {
+        return null;
+    }
+    return pr_sheet_colorway_aliases()[$fold] ?? $name;
+}
+
+/**
+ * Colorways of added catalog rows that bind to no existing leaf, so a person can add the leaf
+ * on purpose. The sheet import never creates one. Mystery bags are not listed: they are
+ * unbound by design. Slash colorways are not listed either; they bind by hand, as elsewhere.
+ *
+ * @param array<string,string> $colorway_by_sku SKU => colorway text ('' for none)
+ * @param array<int,string> $leaves Colorway node id => name
+ * @return array<string,list<string>> colorway as the sheet spells it => SKUs, both sorted
+ */
+function pr_catalog_unbound_colorways(array $colorway_by_sku, array $leaves): array
+{
+    $out = [];
+    foreach ($colorway_by_sku as $sku => $text) {
+        $text = trim($text);
+        if ($text === '' || str_contains($text, '/')) {
+            continue;
+        }
+        $name = pr_sheet_colorway_lookup_name($text);
+        if ($name === null || pr_unique_folded_node($name, $leaves) !== null) {
+            continue;
+        }
+        $out[$text][] = (string)$sku;
+    }
+    ksort($out);
+    foreach ($out as &$skus) {
+        sort($skus);
+    }
+    return $out;
+}
+
+/**
  * Plan what the Master Product List does to `product_catalog`. Pure: the caller supplies what
  * the catalog and the Model field already hold, and writes the result.
  *

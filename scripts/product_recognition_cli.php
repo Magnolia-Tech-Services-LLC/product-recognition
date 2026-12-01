@@ -289,9 +289,14 @@ switch ($mode) {
         }
         if ($values_file !== null) {
             printf("SKUs %s: %s\n", $dry_run ? 'that would be added' : 'added', implode(', ', $stats['added_skus']) ?: '(none)');
-            foreach (['colorway' => 'Colorway', 'collab' => 'Collaboration', 'model' => 'Model (catalog-only model, no leaf)'] as $kind => $label) {
+            foreach (['collab' => 'Collaboration', 'model' => 'Model (catalog-only model, no leaf)'] as $kind => $label) {
                 printf("%s leaves %s for these rows (%d): %s\n", $label, $dry_run ? 'it would create' : 'created', count($stats['planned'][$kind]),
                        implode('; ', $stats['planned'][$kind]) ?: '(none)');
+            }
+            $unbound = $stats['planned']['colorway_unbound'];
+            printf("colorways not in the field (left unbound) (%d):%s\n", count($unbound), $unbound === [] ? ' (none)' : '');
+            foreach ($unbound as $name => $skus) {
+                printf("  %s: %s\n", $name, implode(', ', $skus));
             }
         }
         if (isset($stats['nodes_model_created'])) {
