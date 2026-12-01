@@ -2347,6 +2347,12 @@ function pr_accept_suggestion(int $suggestion, int $user): string
     # has a Name there is no bag left for it: accepting would add a surplus Name.
     if ($plan === 'accept' && $row['region_index'] !== null && !in_array($node, $existing_leaves, true)
         && count($existing_leaves) >= pr_stored_region_count($resource)) {
+        # Close it too, or it would sit in the review queue for good.
+        ps_query(
+            "UPDATE product_suggestion SET state = 'superseded', decided_by = ?, decided_at = NOW()
+              WHERE ref = ? AND state = 'open'",
+            array("i", $user, "i", $suggestion)
+        );
         $plan = 'keep';
     }
     if ($plan === 'keep') {
