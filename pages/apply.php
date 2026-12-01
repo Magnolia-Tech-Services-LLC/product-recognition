@@ -1,6 +1,7 @@
 <?php
 /**
  * Panel apply. Replaces Name, colorway, and collaboration when she picks a different value.
+ * Family-only (no Name) records the Family and leaves Name blank.
  */
 include "../../../include/boot.php";
 include "../../../include/authenticate.php";
@@ -17,6 +18,7 @@ if ($resource <= 0 || !get_edit_access($resource)) {
 $status = "none";
 if (enforcePostRequest(false)) {
     $model_text = trim(getval("model_text", ""));
+    $family_text = trim(getval("family", ""));
     $colorway_text = trim(getval("colorway_text", ""));
     $collab_text = trim(getval("collab_text", ""));
     $plan = pr_apply_catalog_pick(
@@ -26,7 +28,8 @@ if (enforcePostRequest(false)) {
         (int)$userref,
         pr_catalog_picker_rows(),
         $collab_text,
-        (int)getval("region", 0)
+        (int)getval("region", 0),
+        $family_text
     );
     $model_changed = $plan["add_model"] || $plan["replace_model"];
     $color_changed = $plan["add_colorway"] || $plan["replace_colorway"];
@@ -39,7 +42,9 @@ if (enforcePostRequest(false)) {
         $status = "colorway";
     } elseif ($collab_changed) {
         $status = "collab";
-    } elseif ($model_text === "" && $colorway_text === "" && $collab_text === "") {
+    } elseif (($plan["family"] ?? "") === "wrote") {
+        $status = "family";
+    } elseif ($model_text === "" && $family_text === "" && $colorway_text === "" && $collab_text === "") {
         $status = "none";
     } else {
         $status = "kept";

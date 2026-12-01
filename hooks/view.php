@@ -79,6 +79,7 @@ function HookProduct_recognitionViewCustompanels()
                 'model' => 'product_recognition_apply_model',
                 'colorway' => 'product_recognition_apply_colorway',
                 'collab' => 'product_recognition_apply_collab',
+                'family' => 'product_recognition_apply_family',
                 'kept' => 'product_recognition_apply_kept',
                 'none' => 'product_recognition_apply_none',
                 'multi' => 'product_recognition_apply_multi',
@@ -605,10 +606,12 @@ function HookProduct_recognitionViewCustompanels()
                 }
                 match = row;
             });
-            if (match) {
+            if (subValue === '' && sub2Value === '') {
+                // Family-only: Name stays blank. Loma and Ryder are also base Names,
+                // so the family string must never post as Name (#5).
+                hidden.value = '';
+            } else if (match) {
                 hidden.value = match.name;
-            } else if (subValue === '' && sub2Value === '') {
-                hidden.value = familyValue;
             } else {
                 hidden.value = '';
             }

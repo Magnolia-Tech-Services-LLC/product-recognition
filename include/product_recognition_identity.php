@@ -1212,6 +1212,66 @@ function pr_write_accept_identity(int $resource, int $family_node, string $label
 }
 
 /**
+ * The Family a panel Apply records when no Name is chosen. Pure.
+ * Family-only (blank Name, a Family) writes that Family and nothing else: Loma and
+ * Ryder are also base Names, so the family string must never become Name (#5).
+ * A person fills Name later. Returns '' when there is nothing to write.
+ */
+function pr_family_only_label(string $model_text, string $family): string
+{
+    $family = trim($family);
+    if (trim($model_text) !== '' || $family === '' || pr_is_ignored_product_label($family)) {
+        return '';
+    }
+    return $family;
+}
+
+/**
+ * Write only the Family field for a family-only Apply. Never touches Name or any
+ * other identity field. Same modes as pr_write_accept_identity: replace on a
+ * single-product frame, add on a multi-bag photo.
+ *
+ * @return 'wrote'|'kept'|'skipped'
+ */
+function pr_write_family_only(int $resource, string $family, string $mode = 'replace'): string
+{
+    $family = pr_family_only_label('', $family);
+    $field = pr_field_ref_by_name('family');
+    if ($resource <= 0 || $family === '' || $field <= 0) {
+        return 'skipped';
+    }
+    $existing = pr_resource_field_nodes($resource, $field);
+    $action = pr_identity_write_action($mode, pr_identity_field_is_multi($field), $existing !== []);
+    if ($action === 'keep') {
+        return 'kept';
+    }
+    $node = pr_ensure_named_node($field, $family);
+    if ($node <= 0) {
+        return 'skipped';
+    }
+    if ($action === 'add' && in_array($node, $existing, true)) {
+        return 'kept';
+    }
+    if ($action === 'replace') {
+        $remove = array_values(array_diff($existing, [$node]));
+        if ($remove !== []) {
+            delete_resource_nodes($resource, $remove, false);
+        }
+        if (in_array($node, $existing, true)) {
+            return $remove !== [] ? 'wrote' : 'kept';
+        }
+    }
+    add_resource_nodes($resource, [$node], false, false);
+    resource_log(
+        $resource,
+        LOG_CODE_EDITED,
+        $field,
+        sprintf("Product recognition: family-only apply → node %d", $node)
+    );
+    return 'wrote';
+}
+
+/**
  * Remap product_reference / product_suggestion onto Name nodes (modelkeyword).
  * Family nodes are not labels. Ryder 14 S-Class stays that Name.
  *

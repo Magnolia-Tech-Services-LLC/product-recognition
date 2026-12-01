@@ -398,6 +398,25 @@ pr_check("family-only find keeps every product field and does not bind the base 
          && $pr_loma_sclass['family'] === 'Loma'
          && $pr_loma_sclass['colorway'] === 'Matte Black'
          && str_contains($pr_sync_src, 'function pr_product_field_search'));
+# --- family-only Apply leaves Name blank (#5) ---------------------------------------------
+$pr_view_src = (string)file_get_contents(dirname(__DIR__) . '/hooks/view.php');
+$pr_apply_src = (string)file_get_contents(dirname(__DIR__) . '/pages/apply.php');
+$pr_sync_model = strpos($pr_view_src, 'function syncModel(form)');
+$pr_sync_body = $pr_sync_model === false ? '' : substr($pr_view_src, $pr_sync_model, 1400);
+pr_check("family-only apply: Ryder and Loma with a blank Name write Family only, never the string as Name",
+         pr_family_only_label('', 'Ryder') === 'Ryder'
+         && pr_family_only_label('', ' Loma ') === 'Loma'
+         && pr_family_only_label('Ryder S-Class', 'Ryder') === ''
+         && pr_family_only_label('', '') === '');
+pr_check("family-only apply: pr_apply_catalog_pick never binds the family string as a model",
+         str_contains((string)file_get_contents(dirname(__DIR__) . '/include/product_recognition_functions.php'),
+                      '$family_only = pr_family_only_label($model_text, $family_text);')
+         && str_contains($pr_apply_src, '$family_text')
+         && !str_contains($pr_apply_src, 'pr_bind_catalog_model($family'));
+pr_check("family-only apply: the picker posts a blank model_text when only a family is chosen",
+         $pr_sync_model !== false
+         && !str_contains($pr_sync_body, 'hidden.value = familyValue')
+         && preg_match("/subValue === '' && sub2Value === ''\\) \\{[^}]*hidden\\.value = '';/s", $pr_sync_body) === 1);
 pr_check("backfill log keeps the pre-wrap cursor and names an empty slice",
          $pr_started !== false
          && $pr_wrap !== false
