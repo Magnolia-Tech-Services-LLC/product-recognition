@@ -7,7 +7,7 @@ if (!checkperm('product_recognition_accept')) {
     exit($lang["error-permissiondenied"]);
 }
 
-$action = getval('action', '');
+$action = getval('pr_action', getval('action', ''));
 $suggestion = (int)getval('suggestion', 0);
 $band = pr_review_parse_band(getval('band', ''));
 $bands = pr_review_confidence_bands();
@@ -92,6 +92,9 @@ if ($action !== '' && enforcePostRequest(false)) {
             $pin_box = (string)getval('bbox', '');
             $leaves = pr_leaf_models();
             $pin_node = pr_bind_catalog_model($pin_model, $leaves);
+            if ($pin_model !== '' || $pin_cw !== '') {
+                pr_apply_catalog_pick($resource, $pin_model, $pin_cw, (int)$userref, pr_catalog_picker_rows(), '', $pin_region);
+            }
             $pin_res = $pin_node !== null ? pr_operator_pin($resource, (int)$pin_node, (int)$userref, $pin_region) : 'none';
             if ($pin_cw !== '' && $pin_cs !== '' && $pin_box !== '' && pr_bag_enabled()) {
                 $status = 'seed_' . pr_bag_save_tag($resource, $pin_region, $pin_model, $pin_cw, (int)$userref, $pin_cs, $pin_box);
@@ -257,55 +260,57 @@ if (isset($review_notices[$review_status]) && isset($lang[$review_notices[$revie
 <?php } else {
     $first = true;
     foreach ($by_resource as $resource_ref => $rows) {
-        if (!$first) {
-            echo "<hr />";
-        }
-        $first = false;
         $cut_info = $cutouts_by_res[$resource_ref] ?? null;
         $res_checksum = $cut_info !== null ? (string)$cut_info['file_checksum'] : '';
         $res_boxes = $cut_info !== null ? ($cut_info['bboxes'] ?? []) : [];
         $res_bad = $bad_by_res[$resource_ref] ?? [];
-        $first_region = null;
-        foreach ($rows as $r0) {
-            if ($r0['region_index'] !== null && isset($res_boxes[(int)$r0['region_index']]) && !in_array((int)$r0['region_index'], $res_bad, true)) {
-                $first_region = (int)$r0['region_index'];
-                break;
+        $live_idxs = [];
+        foreach ($res_boxes as $idx => $b) {
+            if (!in_array((int)$idx, $res_bad, true)) {
+                $live_idxs[] = (int)$idx;
             }
         }
-        if ($first_region === null) {
-            $live_idxs = [];
-            foreach ($res_boxes as $idx => $b) {
-                if (!in_array((int)$idx, $res_bad, true)) {
-                    $live_idxs[] = (int)$idx;
-                }
-            }
-            if (count($live_idxs) === 1) {
-                $first_region = $live_idxs[0];
-            }
-        }
-        $preview = get_resource_path($resource_ref, false, 'thm', false, 'jpg', true);
-        if ($first_region !== null && $res_checksum !== '') {
-            $mask_path = pr_mask_file($resource_ref, $res_checksum, $first_region);
-            if (is_file($mask_path)) {
-                $preview = generateURL($baseurl . '/plugins/product_recognition/pages/mask.php', [
-                    'ref' => $resource_ref,
-                    'i' => $first_region,
-                    'c' => substr($res_checksum, 0, 12),
-                    'v' => (int)pr_quiet_read(static fn() => filemtime($mask_path)),
-                ]);
-            }
+        $by_cutout = [];
+        foreach ($rows as $s) {
+            $rkey = $s['region_index'] !== null ? (string)(int)$s['region_index'] : 'whole';
+            $by_cutout[$rkey][] = $s;
         }
         $view_url = generateURL($baseurl . '/pages/view.php', ['ref' => (int)$resource_ref]);
-        $picker_id = 'pr-rev-picker-' . (int)$resource_ref;
-        $seed_region = $first_region ?? 0;
-        $seed_box = ($first_region !== null && isset($res_boxes[$first_region])) ? $res_boxes[$first_region] : [];
-        $can_seed_here = $bag_ready && $first_region !== null && $res_checksum !== '' && $seed_box !== [];
-        ?>
+        foreach ($by_cutout as $rkey => $cut_rows) {
+            if (!$first) {
+                echo "<hr />";
+            }
+            $first = false;
+            $row_region = $rkey === 'whole' ? null : (int)$rkey;
+            $thumb_region = ($row_region !== null && isset($res_boxes[$row_region]) && !in_array($row_region, $res_bad, true))
+                ? $row_region
+                : ($row_region === null && count($live_idxs) === 1 ? $live_idxs[0] : null);
+            $preview = get_resource_path($resource_ref, false, 'thm', false, 'jpg', true);
+            if ($thumb_region !== null && $res_checksum !== '') {
+                $mask_path = pr_mask_file($resource_ref, $res_checksum, $thumb_region);
+                if (is_file($mask_path)) {
+                    $preview = generateURL($baseurl . '/plugins/product_recognition/pages/mask.php', [
+                        'ref' => $resource_ref,
+                        'i' => $thumb_region,
+                        'c' => substr($res_checksum, 0, 12),
+                        'v' => (int)pr_quiet_read(static fn() => filemtime($mask_path)),
+                    ]);
+                }
+            }
+            $picker_id = 'pr-rev-picker-' . (int)$resource_ref . '-' . $rkey;
+            $seed_region = $thumb_region ?? ($row_region ?? 0);
+            $seed_box = ($thumb_region !== null && isset($res_boxes[$thumb_region])) ? $res_boxes[$thumb_region] : [];
+            $can_seed_here = $bag_ready && $thumb_region !== null && $res_checksum !== '' && $seed_box !== [];
+            $has_live_box = $thumb_region !== null && $res_checksum !== '' && $seed_box !== [];
+            ?>
         <div class="ListviewStyle" style="padding:8px 0;">
         <div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;">
             <div>
                 <a href="<?php echo escape($view_url); ?>" onclick="return ModalLoad(this, true);">
-                    <img src="<?php echo escape($preview); ?>" style="max-height:120px;max-width:140px;display:block;" alt="" loading="lazy" />
+                    <img src="<?php echo escape($preview); ?>"
+                         data-pr-review-thumb="<?php echo (int)$resource_ref; ?>"
+                         data-pr-review-region="<?php echo $thumb_region !== null ? (int)$thumb_region : ''; ?>"
+                         style="max-height:120px;max-width:140px;display:block;" alt="" loading="lazy" />
                 </a>
                 <a href="<?php echo escape($view_url); ?>" onclick="return ModalLoad(this, true);" style="font-size:12px;">
                     <?php echo escape($lang['product_recognition_recut_fix']); ?>
@@ -313,11 +318,10 @@ if (isset($review_notices[$review_status]) && isset($lang[$review_notices[$revie
             </div>
             <div style="flex:1;min-width:260px;">
         <?php
-        $bad_shown = [];
-        foreach ($rows as $s) {
-            $ridx = $s['region_index'] !== null ? (int)$s['region_index'] : null;
-            $has_live_box = $ridx !== null && $res_checksum !== '' && isset($res_boxes[$ridx]) && !in_array($ridx, $res_bad, true);
-            ?>
+            $bad_shown = false;
+            foreach ($cut_rows as $s) {
+                $ridx = $s['region_index'] !== null ? (int)$s['region_index'] : null;
+                ?>
         <div style="margin-bottom:4px;">
         <form method="post" style="display:inline-block; margin-right:0.8em;">
             <?php generateFormToken("pr_review"); ?>
@@ -333,24 +337,24 @@ if (isset($review_notices[$review_status]) && isset($lang[$review_notices[$revie
             <button type="submit" name="action" value="accept"><?php echo escape($lang["product_recognition_accept"]); ?></button>
             <button type="submit" name="action" value="reject"><?php echo escape($lang["product_recognition_reject"]); ?></button>
         </form>
-            <?php if ($has_live_box && !isset($bad_shown[$ridx])) {
-                $bad_shown[$ridx] = true; ?>
+                <?php if ($has_live_box && !$bad_shown) {
+                    $bad_shown = true; ?>
         <form method="post" style="display:inline-block;">
             <?php generateFormToken("pr_review"); ?>
             <input type="hidden" name="band" value="<?php echo escape($band); ?>" />
             <input type="hidden" name="min_confidence" value="<?php echo (int)$min_percent; ?>" />
             <input type="hidden" name="resource" value="<?php echo (int)$resource_ref; ?>" />
-            <input type="hidden" name="region" value="<?php echo (int)$ridx; ?>" />
+            <input type="hidden" name="region" value="<?php echo (int)$thumb_region; ?>" />
             <input type="hidden" name="file_checksum" value="<?php echo escape($res_checksum); ?>" />
-            <input type="hidden" name="bbox" value="<?php echo escape(json_encode($res_boxes[$ridx])); ?>" />
+            <input type="hidden" name="bbox" value="<?php echo escape(json_encode($seed_box)); ?>" />
             <button type="submit" name="action" value="cutout_bad"><?php echo escape($lang["product_recognition_recut_delete"]); ?></button>
         </form>
-            <?php } ?>
+                <?php } ?>
         </div>
-            <?php
-        }
-        if ($family_options !== []) {
-            ?>
+                <?php
+            }
+            if ($family_options !== []) {
+                ?>
         <form method="post" id="<?php echo escape($picker_id); ?>" class="pr-review-picker" style="margin-top:0.5em;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <?php generateFormToken("pr_review"); ?>
             <input type="hidden" name="band" value="<?php echo escape($band); ?>" />
@@ -380,13 +384,14 @@ if (isset($review_notices[$review_status]) && isset($lang[$review_notices[$revie
             <button type="submit" name="action" value="catalog_apply"><?php echo escape($lang["product_recognition_apply"]); ?></button>
             <button type="submit" name="action" value="bag_save" title="<?php echo escape($lang["product_recognition_bag_save_help"]); ?>"><?php echo escape($lang["product_recognition_pin"]); ?></button>
         </form>
-            <?php
-        }
-        ?>
+                <?php
+            }
+            ?>
             </div>
         </div>
         </div>
-        <?php
+            <?php
+        }
     }
     if ($family_options !== []) {
         ?>

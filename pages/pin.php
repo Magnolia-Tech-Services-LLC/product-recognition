@@ -20,7 +20,7 @@ if ($resource <= 0 || !get_edit_access($resource)) {
 $status = "failed";
 $bag_status = "";
 if (enforcePostRequest(false)) {
-    $action = trim((string)getval("action", ""));
+    $action = trim((string)getval("pr_action", getval("action", "")));
     $region = (int)getval("region", 0);
     if ($action === "exclude") {
         $status = pr_operator_exclude($resource, (int)$userref);
@@ -70,9 +70,12 @@ if (enforcePostRequest(false)) {
             $tagged = pr_resource_model_leaves($resource);
             $model_node = count($tagged) === 1 ? $tagged[0] : 0;
         }
+        $bag_model = $model_text !== '' ? $model_text : ($model_node > 0 && isset($leaves[$model_node]) ? (string)$leaves[$model_node] : '');
+        if ($bag_model !== '' || $colorway_text !== '') {
+            pr_apply_catalog_pick($resource, $bag_model, $colorway_text, (int)$userref, pr_catalog_picker_rows(), '', $region);
+        }
         $status = pr_operator_pin($resource, (int)$model_node, (int)$userref, $region);
         if ($colorway_text !== '' && $posted_cs !== '' && $posted_box !== '' && pr_bag_enabled()) {
-            $bag_model = $model_text !== '' ? $model_text : ($model_node > 0 && isset($leaves[$model_node]) ? (string)$leaves[$model_node] : '');
             $bag_status = pr_bag_save_tag($resource, $region, $bag_model, $colorway_text, (int)$userref, $posted_cs, $posted_box);
         }
     }
