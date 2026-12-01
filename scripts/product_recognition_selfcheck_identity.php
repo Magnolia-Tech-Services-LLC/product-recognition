@@ -398,6 +398,70 @@ pr_check("family-only find keeps every product field and does not bind the base 
          && $pr_loma_sclass['family'] === 'Loma'
          && $pr_loma_sclass['colorway'] === 'Matte Black'
          && str_contains($pr_sync_src, 'function pr_product_field_search'));
+# --- family-only Apply leaves Name blank (#5) ---------------------------------------------
+$pr_view_src = (string)file_get_contents(dirname(__DIR__) . '/hooks/view.php');
+$pr_apply_src = (string)file_get_contents(dirname(__DIR__) . '/pages/apply.php');
+$pr_sync_model = strpos($pr_view_src, 'function syncModel(form)');
+$pr_sync_body = $pr_sync_model === false ? '' : substr($pr_view_src, $pr_sync_model, 1400);
+pr_check("family-only apply: Ryder and Loma with a blank Name write Family only, never the string as Name",
+         pr_family_only_label('', 'Ryder') === 'Ryder'
+         && pr_family_only_label('', ' Loma ') === 'Loma'
+         && pr_family_only_label('Ryder S-Class', 'Ryder') === ''
+         && pr_family_only_label('', '') === '');
+pr_check("family-only apply: pr_apply_catalog_pick never binds the family string as a model",
+         str_contains((string)file_get_contents(dirname(__DIR__) . '/include/product_recognition_functions.php'),
+                      '$family_only = pr_family_only_label($model_text, $family_text);')
+         && str_contains($pr_apply_src, '$family_text')
+         && !str_contains($pr_apply_src, 'pr_bind_catalog_model($family'));
+pr_check("family-only apply: the picker posts a blank model_text when only a family is chosen",
+         $pr_sync_model !== false
+         && !str_contains($pr_sync_body, 'hidden.value = familyValue')
+         && preg_match("/picked === '' && sub2Value === ''\\) \\{[^}]*hidden\\.value = '';/s", $pr_sync_body) === 1);
+# Base model option and stale-Name removal (#5 follow-up).
+$pr_fill_facets = strpos($pr_view_src, 'function fillFacets(');
+$pr_fill_body = $pr_fill_facets === false ? '' : substr($pr_view_src, $pr_fill_facets, 2600);
+$pr_ryder_rows = array_values(array_filter(pr_facet_catalog(), static fn($r) => $r['family'] === 'Ryder'));
+$pr_ryder_base = array_values(array_filter($pr_ryder_rows, static fn($r) => $r['subclass'] === '' && $r['subclass2'] === ''));
+pr_check("base model: a family with a base row offers it, and it posts that row's exact Name",
+         count($pr_ryder_base) === 1 && $pr_ryder_base[0]['name'] === 'Ryder'
+         && str_contains($pr_view_src, "var BASE = '__base__'")
+         && str_contains($pr_sync_body, 'picked === BASE')
+         && str_contains($pr_fill_body, 'hasBase')
+         && str_contains((string)file_get_contents(dirname(__DIR__) . '/languages/en.php'), 'product_recognition_base_model"] = "Base model"'));
+pr_check("stale Name: a Name outside the chosen family is foreign, one inside is kept, unknown is kept",
+         pr_name_belongs_to_family('Loma S-Class', 'Ryder') === false
+         && pr_name_belongs_to_family('Ryder 14 S-Class', 'Ryder') === true
+         && pr_name_belongs_to_family('Ryder', 'Loma') === false
+         && pr_name_belongs_to_family('Not A Real Product', 'Ryder') === null);
+$pr_ident_src = (string)file_get_contents(dirname(__DIR__) . '/include/product_recognition_identity.php');
+pr_check("stale Name: removal runs only in replace mode and is logged",
+         str_contains($pr_ident_src, "\$mode === 'replace' ? pr_remove_foreign_names(")
+         && str_contains($pr_ident_src, 'family-only apply %s removed Name %s'));
+# Review round 3 (#5).
+$pr_find_base = pr_find_field_plan('Ryder', PR_BASE_SUBCLASS, '', '', '');
+$pr_find_family = pr_find_field_plan('Ryder', '', '', '', '');
+pr_check("find with Base model searches the exact base Name; family-only does not",
+         $pr_find_base['modelkeyword'] === 'Ryder' && $pr_find_family['modelkeyword'] === '');
+$pr_view_rows_src = (string)file_get_contents(dirname(__DIR__) . '/include/product_recognition_view.php');
+pr_check("unresolved vote: the row carries name_resolved and the panel posts a blank Name for it",
+         str_contains($pr_view_rows_src, "'name_resolved' => \$name_resolved,")
+         && str_contains($pr_view_src, '$row_model_text = ($row[\'name_resolved\'] ?? true)')
+         && !str_contains($pr_view_src, 'value="<?php echo escape((string)$row[\'model_name\']); ?>"'));
+pr_check("foreign Name removal uses the Name field and only a lone Name",
+         str_contains($pr_ident_src, "pr_field_ref_by_name('modelkeyword');\n    if (\$name_field <= 0)")
+         && str_contains($pr_ident_src, 'count($current) !== 1'));
+pr_check("name_resolved is false only for a family-only vote, never for a real Name the grammar lacks",
+         substr_count($pr_view_rows_src, "'family_only_vote'") >= 2
+         && str_contains($pr_view_rows_src, "'family_only_vote' => \$agg['name'] === ''")
+         && str_contains($pr_view_rows_src, "!(\$from_identity && (\$identity['family_only_vote'] ?? false))"));
+pr_check("old identify cache entries without family_only_vote derive it; family-only rows preselect no sub-class",
+         str_contains($pr_view_rows_src, "if (!array_key_exists('family_only_vote', \$cached))")
+         && str_contains($pr_view_rows_src, "pr_fold_label((string)\$cached['model_name']) === pr_fold_label(\$cached_family)")
+         && str_contains($pr_view_rows_src, "'subclass' => \$name_resolved ? (string)(\$identity['subclass'] ?? '') : ''")
+         && pr_identity_from_identify_result(null)['family_only_vote'] === false);
+pr_check("apply rejects a chosen sub-class with no matching Name",
+         str_contains($pr_apply_src, '? "nomatch_applied" : "nomatch";')
+         && str_contains($pr_apply_src, 'getval("subclass", "")'));
 pr_check("backfill log keeps the pre-wrap cursor and names an empty slice",
          $pr_started !== false
          && $pr_wrap !== false

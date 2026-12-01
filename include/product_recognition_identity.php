@@ -433,6 +433,8 @@ function pr_accept_identity_plan(string $label): array
     return $plan;
 }
 
+const PR_BASE_SUBCLASS = '__base__';
+
 /**
  * Product fields for Find other matches.
  * An empty sub-class is family-only: keep Family and a shared category, and do not
@@ -452,6 +454,11 @@ function pr_find_field_plan(
     $subclass = trim($subclass);
     $subclass2 = trim($subclass2);
     $colorway = trim($colorway);
+    # The "Base model" pick: the family's row with no sub-class, searched by its exact Name.
+    $base = $subclass === PR_BASE_SUBCLASS;
+    if ($base) {
+        $subclass = '';
+    }
     $blank = [
         'family' => '',
         'productcategory' => '',
@@ -474,7 +481,7 @@ function pr_find_field_plan(
             }
         }
     }
-    if ($family !== '' && $subclass === '' && $subclass2 === '') {
+    if ($family !== '' && $subclass === '' && $subclass2 === '' && !$base) {
         $plan = pr_accept_identity_plan($family);
         $plan['modelkeyword'] = '';
         $plan['edition'] = '';
@@ -1209,6 +1216,130 @@ function pr_write_accept_identity(int $resource, int $family_node, string $label
     }
 
     return $out;
+}
+
+/**
+ * The Family a panel Apply records when no Name is chosen. Pure.
+ * Family-only (blank Name, a Family) writes that Family and nothing else: Loma and
+ * Ryder are also base Names, so the family string must never become Name (#5).
+ * A person fills Name later. Returns '' when there is nothing to write.
+ */
+function pr_family_only_label(string $model_text, string $family): string
+{
+    $family = trim($family);
+    if (trim($model_text) !== '' || $family === '' || pr_is_ignored_product_label($family)) {
+        return '';
+    }
+    return $family;
+}
+
+/**
+ * Whether a Name belongs to a Family per the identity grammar. Pure. Null when the
+ * grammar does not know the Name (it can neither agree nor disagree with the Family).
+ */
+function pr_name_belongs_to_family(string $name, string $family): ?bool
+{
+    $identity = pr_identity_for_reference_label(trim($name));
+    if ($identity === null) {
+        return null;
+    }
+    return pr_fold_label((string)$identity['family']) === pr_fold_label($family);
+}
+
+/**
+ * Drop current Name leaves that the grammar places outside $family. Logged.
+ */
+function pr_remove_foreign_names(int $resource, string $family): int
+{
+    # The Name field itself, never the legacy Family tree that pr_product_field() can return.
+    $name_field = pr_field_ref_by_name('modelkeyword');
+    if ($name_field <= 0) {
+        return 0;
+    }
+    $current = pr_resource_field_nodes($resource, $name_field);
+    # Several Names are several products: leave them for a person.
+    if (count($current) !== 1) {
+        return 0;
+    }
+    $drop = [];
+    $names = [];
+    foreach ($current as $node) {
+        $name = (string)ps_value("SELECT name AS value FROM node WHERE ref = ?", ["i", $node], '');
+        if (pr_name_belongs_to_family($name, $family) === false) {
+            $drop[] = $node;
+            $names[] = $name;
+        }
+    }
+    if ($drop === []) {
+        return 0;
+    }
+    delete_resource_nodes($resource, $drop, false);
+    # Same policy as pr_migrate_to_family and pr_reconcile_vocabulary: a reference whose Name is
+    # gone becomes 'orphaned', never deleted; excluded rows stay excluded. pr_sync_references()
+    # revives it as 'derived' when the resource carries a Name again.
+    foreach ($drop as $node) {
+        ps_query(
+            "UPDATE product_reference SET status = 'orphaned'
+              WHERE resource = ? AND model_node = ? AND status = 'derived'",
+            ["i", $resource, "i", $node]
+        );
+    }
+    resource_log(
+        $resource,
+        LOG_CODE_EDITED,
+        $name_field,
+        sprintf("Product recognition: family-only apply %s removed Name %s", $family, implode(', ', $names))
+    );
+    return count($drop);
+}
+
+/**
+ * Write only the Family field for a family-only Apply. Never touches Name or any
+ * other identity field. Same modes as pr_write_accept_identity: replace on a
+ * single-product frame, add on a multi-bag photo. In replace mode a current Name the
+ * grammar places in a different Family is removed (logged) so Family and Name never
+ * disagree; a Name of the chosen Family, or one the grammar does not know, stays.
+ * Add mode never touches Names.
+ *
+ * @return 'wrote'|'kept'|'skipped'
+ */
+function pr_write_family_only(int $resource, string $family, string $mode = 'replace'): string
+{
+    $family = pr_family_only_label('', $family);
+    $field = pr_field_ref_by_name('family');
+    if ($resource <= 0 || $family === '' || $field <= 0) {
+        return 'skipped';
+    }
+    $existing = pr_resource_field_nodes($resource, $field);
+    $action = pr_identity_write_action($mode, pr_identity_field_is_multi($field), $existing !== []);
+    if ($action === 'keep') {
+        return 'kept';
+    }
+    $node = pr_ensure_named_node($field, $family);
+    if ($node <= 0) {
+        return 'skipped';
+    }
+    $removed_names = $mode === 'replace' ? pr_remove_foreign_names($resource, $family) : 0;
+    if ($action === 'add' && in_array($node, $existing, true)) {
+        return 'kept';
+    }
+    if ($action === 'replace') {
+        $remove = array_values(array_diff($existing, [$node]));
+        if ($remove !== []) {
+            delete_resource_nodes($resource, $remove, false);
+        }
+        if (in_array($node, $existing, true)) {
+            return ($remove !== [] || $removed_names > 0) ? 'wrote' : 'kept';
+        }
+    }
+    add_resource_nodes($resource, [$node], false, false);
+    resource_log(
+        $resource,
+        LOG_CODE_EDITED,
+        $field,
+        sprintf("Product recognition: family-only apply → node %d", $node)
+    );
+    return 'wrote';
 }
 
 /**

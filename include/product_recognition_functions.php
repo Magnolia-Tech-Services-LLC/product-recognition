@@ -3627,8 +3627,11 @@ function pr_apply_collab(int $resource, int $node): void
  * A pinned example follows a replaced Name (never an added one: a pin needs one cutout).
  * Nightly sync still does not move a pin.
  *
+ * Family-only (blank $model_text, a $family_text) records the Family and leaves Name
+ * blank; the family string is never bound as a Name (#5).
+ *
  * @param list<array{sku:string,model_text:string,colorway_text:string}> $catalog
- * @return array{sku:string,add_model:bool,replace_model:bool,skip_model:bool,pin:bool,add_colorway:bool,replace_colorway:bool,add_collab:bool,replace_collab:bool}
+ * @return array{sku:string,add_model:bool,replace_model:bool,skip_model:bool,pin:bool,add_colorway:bool,replace_colorway:bool,add_collab:bool,replace_collab:bool,family:string}
  */
 function pr_apply_catalog_pick(
     int $resource,
@@ -3637,16 +3640,44 @@ function pr_apply_catalog_pick(
     int $user,
     array $catalog,
     string $collab_text = '',
-    int $region_index = 0
+    int $region_index = 0,
+    string $family_text = ''
 ): array {
     global $product_recognition_colorway_field;
     $product_recognition_field = pr_product_field();
 
     $blank = pr_catalog_apply_plan([], null, null, []);
     $blank['sku'] = '';
+    $blank['family'] = 'skipped';
     if ($resource <= 0 || !pr_is_configured()) {
         return $blank;
     }
+    # Family-only: write Family, never Name. Colorway and collab picks still apply below.
+    $family_only = pr_family_only_label($model_text, $family_text);
+    # The posted family must be one the grammar knows: pr_ensure_named_node creates a node
+    # for any unknown string, so a crafted POST would otherwise add vocabulary.
+    if ($family_only !== '') {
+        $known = false;
+        foreach (pr_facet_catalog() as $facet_row) {
+            if (pr_fold_label((string)$facet_row['family']) === pr_fold_label($family_only)) {
+                $family_only = (string)$facet_row['family'];
+                $known = true;
+                break;
+            }
+        }
+        if (!$known) {
+            $family_only = '';
+        }
+    }
+    $family_result = 'skipped';
+    if ($family_only !== '') {
+        $family_result = pr_write_family_only(
+            $resource,
+            $family_only,
+            pr_stored_region_count($resource) > 1 ? 'add' : 'replace'
+        );
+    }
+    $blank['family'] = $family_result;
     $leaves = pr_leaf_models();
     $bind_text = $model_text;
     if (pr_product_field_is_flat()) {
@@ -3684,6 +3715,7 @@ function pr_apply_catalog_pick(
     );
     $plan['sku'] = $sku;
     $plan['pinned'] = false;
+    $plan['family'] = $family_result;
 
     if (($plan['add_model'] || $plan['replace_model']) && $model_node !== null) {
         $want = pr_nodes_to_apply($model_node);

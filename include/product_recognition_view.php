@@ -1393,6 +1393,7 @@ function pr_identity_from_identify_result(?array $result, array $leaf_models = [
         'colorway' => '',
         'confidence' => null,
         'top_reference' => null,
+        'family_only_vote' => false,
     ];
     if ($result === null || empty($result['candidates']) || !is_array($result['candidates'][0])) {
         return $empty;
@@ -1437,6 +1438,8 @@ function pr_identity_from_identify_result(?array $result, array $leaf_models = [
                 'subclass' => $agg['subclass'],
                 'subclass2' => $agg['subclass2'],
                 'name_resolved' => $agg['name'] !== '',
+                # Only a vote that settled a family and no Name. The panel posts a blank Name for it.
+                'family_only_vote' => $agg['name'] === '',
             ];
         }
     }
@@ -1463,6 +1466,7 @@ function pr_identity_from_identify_result(?array $result, array $leaf_models = [
         'subclass' => $facets['subclass'],
         'subclass2' => $facets['subclass2'],
         'name_resolved' => $identity !== null,
+        'family_only_vote' => false,
     ];
 }
 
@@ -1491,6 +1495,15 @@ function pr_region_identity(int $ref, string $checksum, int $index, string $mask
             && array_key_exists('model_node', $cached)
             && ($cached['prefer_models'] ?? null) === $prefer_models) {
             unset($cached['prefer_models']);
+            # Entries written before family_only_vote existed are never refetched (the panel reads
+            # with $may_fetch = false), so derive the flag. Only the aggregate vote that settled a
+            # family and no Name has name_resolved false with the family string as its model_name.
+            if (!array_key_exists('family_only_vote', $cached)) {
+                $cached_family = (string)($cached['family'] ?? '');
+                $cached['family_only_vote'] = ($cached['name_resolved'] ?? true) === false
+                    && $cached_family !== ''
+                    && pr_fold_label((string)$cached['model_name']) === pr_fold_label($cached_family);
+            }
             return $cached + pr_identity_from_identify_result(null);
         }
     }
@@ -1620,6 +1633,7 @@ function pr_view_product_rows(int $resource): array
                 'model_node' => 0,
                 'colorway' => $colorway,
                 'confidence' => $confidence,
+                'name_resolved' => true,
                 'fallback' => true,
             ];
             break;
@@ -1631,6 +1645,10 @@ function pr_view_product_rows(int $resource): array
         $row_model = ($pick !== null && $pick['region_index'] !== null)
             ? $model
             : ($identity['model_name'] !== '' ? $identity['model_name'] : $model);
+        # A vote that settled only a family labels the row with the family string. That is not a
+        # Name: the panel must not post it as one.
+        $from_identity = !($pick !== null && $pick['region_index'] !== null) && $identity['model_name'] !== '';
+        $name_resolved = !($from_identity && ($identity['family_only_vote'] ?? false));
         # One Colorway on the resource applies only when there is one product. Two bags
         # (black+yellow vs coral) must not share one resource-level colour.
         $row_cw = '';
@@ -1649,9 +1667,12 @@ function pr_view_product_rows(int $resource): array
             'model_name' => $row_model,
             'model_node' => (int)$identity['model_node'],
             'family' => (string)($identity['family'] ?? ''),
-            'subclass' => (string)($identity['subclass'] ?? ''),
-            'subclass2' => (string)($identity['subclass2'] ?? ''),
+            # A family-only vote preselects no sub-class: it settled none, and an untouched Apply
+            # must write the Family rather than report a sub-class with no match.
+            'subclass' => $name_resolved ? (string)($identity['subclass'] ?? '') : '',
+            'subclass2' => $name_resolved ? (string)($identity['subclass2'] ?? '') : '',
             'colorway' => $row_cw,
+            'name_resolved' => $name_resolved,
             # Tagged resources already have a model; the vote share is not a suggestion score.
             'confidence' => ($prefer === [] && !($pick !== null && $pick['region_index'] !== null))
                 ? ($identity['confidence'] ?? $confidence)

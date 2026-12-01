@@ -826,7 +826,8 @@ pr_check("wiring: U1 on a multi-cutout photo the seed form and the picker's colo
          preg_match('/\\$bag_pre = \\$pre;\\s*if \\(\\$region_count > 1 && \\$bag_live.*?\\$bag_seed_here/s', $bag_src('hooks/view.php')) === 1
          && !str_contains($bag_src('hooks/view.php'), '$shown_model')
          && str_contains($bag_src('hooks/view.php'), "pr_identity_for_reference_label((string)\$row['model_name'])")
-         && preg_match('/class="pr-picker".*?name="model_text"\\s+value="<\\?php echo escape\\(\\(string\\)\\$row\\[.model_name.\\]\\)/s', $bag_src('hooks/view.php')) === 1
+         && str_contains($bag_src('hooks/view.php'), "\$row_model_text = (\$row['name_resolved'] ?? true) ? (string)\$row['model_name'] : '';")
+         && preg_match('/class="pr-picker".*?name="model_text"\\s+value="<\\?php echo escape\\(\\$row_model_text\\)/s', $bag_src('hooks/view.php')) === 1
          && str_contains($bag_src('hooks/view.php'), "data-keep-seed") && str_contains($bag_src('hooks/view.php'), "getAttribute('data-initial')"));
 $bag_view_src = $bag_src('hooks/view.php');
 pr_check("wiring: the picker's colorway select keeps the photo-level default (detected or empty) that Apply posts; the seed form's own hidden colorway takes the picker's value only when the person changed it",
@@ -1067,7 +1068,7 @@ pr_check("wiring: the bags tab loads the leaf lists and access once, leaves pr_o
          && str_contains($bag_src('pages/review.php'), "review_params['bagpage']") && str_contains($bag_match_src, 'name="bagpage"'));
 pr_check("wiring: the panel hides the seed form and buttons on a photo that is not live, and a multi-cutout photo's seed form does not use the photo-level colorway",
          str_contains($bag_src('hooks/view.php'), '$bag_live = $bag_cuts !== null') && str_contains($bag_src('hooks/view.php'), "empty(\$row['fallback']) && \$bag_live")
-         && preg_match('/\$region_count > 1 && \$bag_live.*?pr_picker_preselect\(\(string\)\$row\[.model_name.\], \(string\)\$row\[.colorway.\], \$catalog\)/s', $bag_src('hooks/view.php')) === 1
+         && preg_match('/\$region_count > 1 && \$bag_live.*?pr_picker_preselect\(\$row_model_text, \(string\)\$row\[.colorway.\], \$catalog\)/s', $bag_src('hooks/view.php')) === 1
          && preg_match('/name="model_text"\s+id="<\?php echo escape\(\$picker_id\); \?>-bag-model"\s+<\?php echo \$region_count > 1.*?\?>\s+value="<\?php echo escape\(\$bag_pre\[/s', $bag_src('hooks/view.php')) === 1);
 
 # --- forms: the AJAX post never sends the clicked button -----------------------------------
