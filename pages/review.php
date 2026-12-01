@@ -106,7 +106,9 @@ if ($action !== '' && enforcePostRequest(false)) {
                 $status = 'cutout_changed';
             } else {
                 $set = pr_cutout_edit_set_bad($resource, $checksum, $region, true, (int)$userref, $seen);
-                $status = $set['ok'] ? 'cutout_deleted' : 'failed';
+                $status = $set['ok']
+                    ? 'cutout_deleted'
+                    : (($set['error'] ?? '') === 'changed' ? 'cutout_changed' : 'failed');
             }
         }
     }
@@ -143,10 +145,7 @@ $band_max = $bands[$band]['max'];
 if ($band === 'all' && $min_percent > 0) {
     $band_min = $min_confidence;
 }
-$suggestions = $tab === 'bags' ? [] : pr_open_suggestions(100);
-if ($tab !== 'bags' && ($band_min !== null || $band_max !== null)) {
-    $suggestions = pr_open_suggestions(100, $band_min, $band_max);
-}
+$suggestions = $tab === 'bags' ? [] : pr_open_suggestions(100, $band_min, $band_max);
 $by_resource = [];
 foreach ($suggestions as $s) {
     $by_resource[(int)$s['resource']][] = $s;
@@ -156,7 +155,8 @@ $cutouts_by_res = ($tab !== 'bags' && $resource_ids !== []) ? pr_bag_current_cut
 $bad_by_res = ($tab !== 'bags' && $resource_ids !== []) ? pr_cutout_bad_map($resource_ids) : [];
 $bag_ready = $tab !== 'bags' && pr_bag_enabled();
 $facet_catalog = $tab === 'bags' ? [] : pr_facet_catalog();
-$colorway_leaves = $tab === 'bags' ? [] : array_values(pr_colorway_leaves());
+$colorway_field = (int)($product_recognition_colorway_field ?? 0);
+$colorway_leaves = ($tab === 'bags' || $colorway_field <= 0) ? [] : array_values(pr_field_leaves($colorway_field));
 $family_options = ($tab !== 'bags' && pr_load_identity_grammar() && function_exists('product_family_values'))
     ? product_family_values()
     : ($tab === 'bags' ? [] : array_values(pr_leaf_models()));

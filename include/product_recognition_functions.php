@@ -2417,8 +2417,8 @@ function pr_review_confidence_bands(): array
         'all' => ['min' => null, 'max' => null],
         'lt50' => ['min' => 0.0, 'max' => 0.50],
         '50_80' => ['min' => 0.50, 'max' => 0.80],
-        '80_99' => ['min' => 0.80, 'max' => 0.9999],
-        '100' => ['min' => 0.9999, 'max' => null],
+        '80_99' => ['min' => 0.80, 'max' => 0.995],
+        '100' => ['min' => 0.995, 'max' => null],
     ];
 }
 
