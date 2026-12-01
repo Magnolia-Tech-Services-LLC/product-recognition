@@ -566,7 +566,7 @@ function pr_cutout_edit_delete(int $ref, string $checksum, int $index, array $se
             foreach (pr_cutout_edit_seeds_on($seeds, $checksum, $pre_boxes, $index) as $seed_ref) {
                 ps_query('DELETE FROM product_bag_tag WHERE ref = ?', ['i', $seed_ref]);
                 ps_query(
-                    "UPDATE product_bag_match SET state = 'superseded', updated = NOW()
+                    "UPDATE product_bag_match SET state = 'superseded', decided_at = NOW()
                       WHERE seed_ref = ? AND state = 'open'",
                     ['i', $seed_ref]
                 );
