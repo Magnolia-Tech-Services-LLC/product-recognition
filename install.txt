@@ -21,8 +21,9 @@ choose the product field. --migrate-family remaps those rows. Do not pick Family
 5. Nightly cron (or the CLI) builds references from tagged resources, embeds previews,
    calibrates per-product thresholds, and opens suggestions for review.
 6. Grant "Accept product suggestions" to the groups that may write tags from the queue.
-7. Set the PR_GOOGLE_SA_JSON container environment variable (via OpenShip or your deploy
-   platform, never as a file on disk) to the Google service-account JSON text, and share
+7. Set the PR_GOOGLE_SA_JSON environment variable on both the resourcespace and cron
+   containers (via OpenShip or your deploy platform, never as a file on disk; the nightly
+   timer runs the CLI in the cron container) to the Google service-account JSON text, and share
    the Master Product List with that account. Without it, --sheet skips the Google fetch
    unless --values-file=FILE is given. --sheet imports Sellable and SMU changes.
    --studio-seed fills empty metadata from stored Dropbox paths and adds a Name reference
