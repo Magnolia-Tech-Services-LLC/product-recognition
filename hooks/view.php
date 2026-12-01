@@ -80,6 +80,7 @@ function HookProduct_recognitionViewCustompanels()
                 'colorway' => 'product_recognition_apply_colorway',
                 'collab' => 'product_recognition_apply_collab',
                 'family' => 'product_recognition_apply_family',
+                'family_applied' => 'product_recognition_apply_family_applied',
                 'kept' => 'product_recognition_apply_kept',
                 'none' => 'product_recognition_apply_none',
                 'multi' => 'product_recognition_apply_multi',
@@ -724,6 +725,18 @@ function HookProduct_recognitionViewCustompanels()
             }
             fillFacets(form, false, true);
             fillColorway(form);
+        });
+        // The sub-class select posts with the apply form. Keep the __base__ sentinel off the
+        // wire: a disabled control is not serialized. Capture phase, so it runs before the
+        // inline onsubmit serializes.
+        document.querySelectorAll('form.pr-picker').forEach(function (form) {
+            form.addEventListener('submit', function () {
+                var sub = facetSelect(form, 'subclass');
+                if (sub && sub.value === BASE) {
+                    sub.disabled = true;
+                    setTimeout(function () { sub.disabled = false; }, 0);
+                }
+            }, true);
         });
         document.querySelectorAll('form.pr-find').forEach(function (form) {
             form.addEventListener('submit', function () {

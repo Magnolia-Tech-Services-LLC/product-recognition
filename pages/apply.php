@@ -36,6 +36,8 @@ if (enforcePostRequest(false)) {
     $collab_changed = $plan["add_collab"] || $plan["replace_collab"];
     if ($model_changed) {
         $status = ($color_changed || $collab_changed) ? "applied" : "model";
+    } elseif (($plan["family"] ?? "") === "wrote" && ($color_changed || $collab_changed)) {
+        $status = "family_applied";
     } elseif ($color_changed && $collab_changed) {
         $status = "applied";
     } elseif ($color_changed) {

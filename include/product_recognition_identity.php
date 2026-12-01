@@ -1258,6 +1258,16 @@ function pr_remove_foreign_names(int $resource, string $family): int
         return 0;
     }
     delete_resource_nodes($resource, $drop, false);
+    # Same policy as pr_migrate_to_family and pr_reconcile_vocabulary: a reference whose Name is
+    # gone becomes 'orphaned', never deleted; excluded rows stay excluded. pr_sync_references()
+    # revives it as 'derived' when the resource carries a Name again.
+    foreach ($drop as $node) {
+        ps_query(
+            "UPDATE product_reference SET status = 'orphaned'
+              WHERE resource = ? AND model_node = ? AND status = 'derived'",
+            ["i", $resource, "i", $node]
+        );
+    }
     resource_log(
         $resource,
         LOG_CODE_EDITED,

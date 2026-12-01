@@ -3654,6 +3654,21 @@ function pr_apply_catalog_pick(
     }
     # Family-only: write Family, never Name. Colorway and collab picks still apply below.
     $family_only = pr_family_only_label($model_text, $family_text);
+    # The posted family must be one the grammar knows: pr_ensure_named_node creates a node
+    # for any unknown string, so a crafted POST would otherwise add vocabulary.
+    if ($family_only !== '') {
+        $known = false;
+        foreach (pr_facet_catalog() as $facet_row) {
+            if (pr_fold_label((string)$facet_row['family']) === pr_fold_label($family_only)) {
+                $family_only = (string)$facet_row['family'];
+                $known = true;
+                break;
+            }
+        }
+        if (!$known) {
+            $family_only = '';
+        }
+    }
     $family_result = 'skipped';
     if ($family_only !== '') {
         $family_result = pr_write_family_only(
