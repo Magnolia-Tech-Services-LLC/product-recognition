@@ -377,7 +377,7 @@ function pr_cutout_edit_save(
         $inserted = 0;
         if ($existing !== null) {
             ps_query(
-                'UPDATE product_cutout_edit SET bbox = ?, prompt = ?, model = ?, mask_png = ?, user = ?, updated = NOW()
+                'UPDATE product_cutout_edit SET bbox = ?, prompt = ?, model = ?, mask_png = ?, bad = 0, user = ?, updated = NOW()
                   WHERE ref = ?',
                 ['s', json_encode($new), 's', $prompt_json, 's', $model, 's', $png, 'i', $user, 'i', $existing['ref']]
             );
@@ -400,10 +400,10 @@ function pr_cutout_edit_save(
             # A failed apply must not leave an edit behind that the nightly would later lay over the photo.
             if ($existing !== null) {
                 ps_query(
-                    'UPDATE product_cutout_edit SET bbox = ?, prompt = ?, model = ?, mask_png = ?, user = ?, updated = NOW()
+                    'UPDATE product_cutout_edit SET bbox = ?, prompt = ?, model = ?, mask_png = ?, bad = ?, user = ?, updated = NOW()
                       WHERE ref = ?',
                     ['s', json_encode($existing['bbox']), 's', $existing['prompt'], 's', $existing['model'],
-                     's', $existing['mask_png'], 'i', $existing['user'], 'i', $existing['ref']]
+                     's', $existing['mask_png'], 'i', (int)$existing['bad'], 'i', $existing['user'], 'i', $existing['ref']]
                 );
             } elseif ($inserted > 0) {
                 ps_query('DELETE FROM product_cutout_edit WHERE ref = ?', ['i', $inserted]);
@@ -460,7 +460,12 @@ function pr_cutout_edit_set_bad(int $ref, string $checksum, int $index, bool $ba
                 ['i', $ref, 's', $checksum, 's', $box, 's', $box, 's', '', 'i', $user]
             );
         }
-        # Features of a bad cutout must go and open matches that used them close.
+        # Features of a bad cutout must go and open matches that used them close. So do its open per-bag
+        # suggestions: they were made from the cutout now called bad.
+        if ($bad) {
+            ps_query("DELETE FROM product_suggestion WHERE resource = ? AND region_index = ? AND state = 'open'",
+                     ['i', $ref, 'i', $index]);
+        }
         pr_bag_forget_cutouts($ref);
         return ['ok' => true, 'error' => '', 'bad' => $bad];
     } finally {
