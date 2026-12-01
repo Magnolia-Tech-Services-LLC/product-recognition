@@ -42,11 +42,10 @@ if (!function_exists('pr_view_fix_controls')) {
             <div style="margin-top:6px;">
                 <button type="button" class="pr-fix-go"><?php echo escape($lang['product_recognition_recut_go']); ?></button>
                 <button type="button" class="pr-fix-clear"><?php echo escape($lang['product_recognition_recut_clear']); ?></button>
-                <?php if ($can_bad) { ?>
-                <button type="button" class="pr-fix-bad"><?php echo escape($lang['product_recognition_recut_mark_bad']); ?></button>
-                <?php } ?>
                 <?php if ($can_delete) { ?>
                 <button type="button" class="pr-fix-delete"><?php echo escape($lang['product_recognition_recut_delete']); ?></button>
+                <?php } elseif ($can_bad) { ?>
+                <button type="button" class="pr-fix-bad"><?php echo escape($lang['product_recognition_recut_delete']); ?></button>
                 <?php } ?>
             </div>
             <div class="pr-fix-msg" role="status" aria-live="polite"></div>
@@ -258,7 +257,8 @@ function HookProduct_recognitionViewCustompanels()
                         <th><?php echo escape($lang['product_recognition_subclass']); ?></th>
                         <th><?php echo escape($lang['product_recognition_subclass2']); ?></th>
                     </tr>
-                    <?php foreach ($rows as $row) {
+                    <?php $deleted_rows = [];
+                    foreach ($rows as $row) {
                         $mask = pr_mask_file((int)$ref, $checksum, (int)$row['region']);
                         $has_mask = file_exists($mask);
                         if (!$has_mask && empty($row['fallback'])) {
@@ -311,6 +311,14 @@ function HookProduct_recognitionViewCustompanels()
                         }
                         $picker_id = 'pr-picker-' . (int)$ref . '-' . (int)$row['region'];
                         $is_bad = in_array((int)$row['region'], $bad_idx, true);
+                        if ($is_bad && empty($row['fallback'])) {
+                            $deleted_rows[] = [
+                                'region' => (int)$row['region'],
+                                'thumb_url' => $thumb_url,
+                                'box' => $fix_boxes[(int)$row['region']] ?? [],
+                            ];
+                            continue;
+                        }
                         $confidence_html = $row['confidence'] !== null
                             ? escape(sprintf('%.0f%%', 100 * (float)$row['confidence']))
                             : escape($lang['product_recognition_from_tag']);
@@ -665,6 +673,24 @@ function HookProduct_recognitionViewCustompanels()
                     <p><?php echo escape($lang['product_recognition_recut_add_help']); ?></p>
                     <?php pr_view_fix_controls(-1, $fix_pre, [], $checksum, (int)$ref, $lang, false); ?>
                 </details>
+                <?php if ($deleted_rows !== []) { ?>
+                <details class="pr-deleted-list" style="margin-top:8px;">
+                    <summary><?php echo escape(sprintf($lang['product_recognition_recut_deleted_list'], count($deleted_rows))); ?></summary>
+                    <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:6px;">
+                        <?php foreach ($deleted_rows as $dr) { ?>
+                        <form class="pr-restore-form" onsubmit="return false;" style="display:flex;align-items:center;gap:6px;border:1px solid #ccc;padding:4px 8px;">
+                            <?php generateFormToken('pr_cutout_edit'); ?>
+                            <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
+                            <input type="hidden" name="region" value="<?php echo (int)$dr['region']; ?>" />
+                            <input type="hidden" name="file_checksum" value="<?php echo escape($checksum); ?>" />
+                            <input type="hidden" name="bbox" value="<?php echo escape(json_encode($dr['box'])); ?>" />
+                            <img src="<?php echo escape($dr['thumb_url']); ?>" alt="" style="max-height:48px;max-width:48px;" />
+                            <button type="button" class="pr-restore-btn"><?php echo escape($lang['product_recognition_recut_restore']); ?></button>
+                        </form>
+                        <?php } ?>
+                    </div>
+                </details>
+                <?php } ?>
                 <?php } ?>
             </div>
         </div>
@@ -1172,15 +1198,12 @@ function HookProduct_recognitionViewCustompanels()
             });
 
             if (badBtn) {
-                syncBad();
                 badBtn.addEventListener('click', function () {
                     setBusy(true);
-                    post({'do': isBad ? 'unbad' : 'bad'}).then(function (r) {
-                        setBusy(false);
-                        if (!r.ok) { say(r.error || T.failed, true); return; }
-                        isBad = !!r.bad;
-                        syncBad();
-                        say(isBad ? T.marked : T.unmarked + (panel.querySelector('.pr-bag-ui[data-region="' + region + '"] form') ? '' : ' ' + T.reload));
+                    post({'do': 'bad'}).then(function (r) {
+                        if (!r.ok) { setBusy(false); say(r.error || T.failed, true); return; }
+                        say(T.deleted);
+                        reloadView();
                     });
                 });
             }
@@ -1203,6 +1226,32 @@ function HookProduct_recognitionViewCustompanels()
             layout();
         }
         document.querySelectorAll('details.pr-fix').forEach(bind);
+        document.querySelectorAll('form.pr-restore-form').forEach(function (rf) {
+            if (rf.getAttribute('data-bound') === '1') { return; }
+            rf.setAttribute('data-bound', '1');
+            var btn = rf.querySelector('.pr-restore-btn');
+            if (!btn) { return; }
+            btn.addEventListener('click', function () {
+                btn.disabled = true;
+                var fd = new FormData(rf);
+                fd.set('do', 'unbad');
+                fetch(cfg.url, {method: 'POST', body: fd, credentials: 'same-origin', headers: {'Accept': 'application/json'}})
+                    .then(function (res) { return res.json(); })
+                    .then(function (r) {
+                        if (!r || !r.ok) { btn.disabled = false; return; }
+                        var p = rf.closest('.pr-panel');
+                        var viewUrl = p && p.getAttribute ? p.getAttribute('data-pr-view-url') : '';
+                        var inModal = p && p.getAttribute && p.getAttribute('data-pr-in-modal') === '1';
+                        if (viewUrl && inModal && typeof ModalLoad === 'function') {
+                            var a = document.createElement('a'); a.href = viewUrl; ModalLoad(a, true);
+                        } else if (viewUrl && typeof CentralSpaceLoad === 'function') {
+                            CentralSpaceLoad(viewUrl, true);
+                        } else {
+                            window.location.reload();
+                        }
+                    }, function () { btn.disabled = false; });
+            });
+        });
     })();
     </script>
     <?php } ?>
