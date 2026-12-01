@@ -636,9 +636,17 @@ pr_check("pin upgrades orphaned to the named model",
          pr_pin_action(['model_node' => 5, 'status' => 'orphaned'], 9) === 'upgrade');
 
 $pr_review_src = (string)file_get_contents(dirname(__DIR__) . '/pages/review.php');
-pr_check("review picker ships the leaf list once as JSON",
-         str_contains($pr_review_src, 'id="pr-leaf-json"')
-         && str_contains($pr_review_src, 'select.pr-review-leaf'));
+pr_check("review picker ships catalog facets and colorways once as JSON (#74)",
+         str_contains($pr_review_src, 'id="pr-review-facet-json"')
+         && str_contains($pr_review_src, 'id="pr-review-colorway-json"')
+         && str_contains($pr_review_src, 'form.pr-review-picker'));
+pr_check("review confidence bands parse cleanly and cover <50% through 100% (#74)",
+         pr_review_parse_band('lt50') === 'lt50'
+         && pr_review_parse_band('50_80') === '50_80'
+         && pr_review_parse_band('80_99') === '80_99'
+         && pr_review_parse_band('100') === '100'
+         && pr_review_parse_band('bogus') === 'all'
+         && pr_review_confidence_bands()['lt50']['max'] === 0.50);
 
 # --- disagreement outcome, every kind (no DB, no /identify) ------------------------------
 # pr_classify() never sees a tagged resource, so this comparison has to be its own function

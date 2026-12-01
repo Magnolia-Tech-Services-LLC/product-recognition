@@ -2180,7 +2180,7 @@ function pr_is_leaf_model(int $node): bool
  * dual-tags the asset; the product-node check hides them. A past accepted row does not
  * hide the resource once that tag is gone.
  */
-function pr_open_suggestions(int $limit = 100): array
+function pr_open_suggestions(int $limit = 100, ?float $min_conf = null, ?float $max_conf = null): array
 {
     $product_recognition_field = pr_product_field();
 
@@ -2189,16 +2189,28 @@ function pr_open_suggestions(int $limit = 100): array
     }
     $fetch = $limit * 2;
     $where = pr_open_suggestions_where_sql();
+    $conf_sql = '';
+    $conf_params = [];
+    if ($min_conf !== null) {
+        $conf_sql .= ' AND s.confidence >= ?';
+        $conf_params[] = 'd';
+        $conf_params[] = $min_conf;
+    }
+    if ($max_conf !== null) {
+        $conf_sql .= ' AND s.confidence < ?';
+        $conf_params[] = 'd';
+        $conf_params[] = $max_conf;
+    }
     $resource_rows = ps_query(
         "SELECT s.resource
            FROM product_suggestion s
            JOIN resource r ON r.ref = s.resource AND r.archive = 0
            JOIN node n ON n.ref = s.model_node
-          WHERE {$where}
+          WHERE {$where}{$conf_sql}
           GROUP BY s.resource
           ORDER BY MAX(s.confidence) DESC, s.resource
           LIMIT ?",
-        array("i", $product_recognition_field, "i", $fetch)
+        array_merge(["i", $product_recognition_field], $conf_params, ["i", $fetch])
     );
     $ids = [];
     foreach ($resource_rows as $row) {
@@ -2222,9 +2234,9 @@ function pr_open_suggestions(int $limit = 100): array
                 s.top_reference, s.rank_order, s.region_index, n.name AS model_name
            FROM product_suggestion s
            JOIN node n ON n.ref = s.model_node
-          WHERE {$where} AND s.resource IN ($in)
+          WHERE {$where}{$conf_sql} AND s.resource IN ($in)
           ORDER BY FIELD(s.resource, $in), s.region_index IS NULL DESC, s.region_index, s.rank_order",
-        array("i", $product_recognition_field)
+        array_merge(["i", $product_recognition_field], $conf_params)
     );
 }
 
@@ -2391,6 +2403,29 @@ function pr_reject_suggestion(int $suggestion, int $user): string
 function pr_review_confidence_floors(): array
 {
     return [0, 50, 60, 70, 80, 90];
+}
+
+/**
+ * Confidence bands for the Product suggestions queue (#74). Bounds are [min, max) so
+ * selecting "< 50%" or "50–80%" filters in SQL instead of truncating at 100% rows.
+ *
+ * @return array<string,array{min:?float,max:?float}>
+ */
+function pr_review_confidence_bands(): array
+{
+    return [
+        'all' => ['min' => null, 'max' => null],
+        'lt50' => ['min' => 0.0, 'max' => 0.50],
+        '50_80' => ['min' => 0.50, 'max' => 0.80],
+        '80_99' => ['min' => 0.80, 'max' => 0.9999],
+        '100' => ['min' => 0.9999, 'max' => null],
+    ];
+}
+
+function pr_review_parse_band(?string $raw = null): string
+{
+    $key = trim((string)$raw);
+    return array_key_exists($key, pr_review_confidence_bands()) ? $key : 'all';
 }
 
 /**
