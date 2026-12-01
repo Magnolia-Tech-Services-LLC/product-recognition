@@ -58,6 +58,7 @@ function HookProduct_recognitionAllBeforedeleteresourcefromdb($ref)
     ps_query('DELETE FROM product_reference WHERE resource = ?', ['i', $ref]);
     ps_query('DELETE FROM product_suggestion WHERE resource = ?', ['i', $ref]);
     ps_query('DELETE FROM product_region WHERE resource = ?', ['i', $ref]);
+    ps_query('DELETE FROM product_cutout_edit WHERE resource = ?', ['i', $ref]);
     pr_purge_masks((int)$ref);
     # Seeds, cutout features and bag matches of this resource; open matches found from its seeds close.
     pr_bag_forget_resource((int)$ref);

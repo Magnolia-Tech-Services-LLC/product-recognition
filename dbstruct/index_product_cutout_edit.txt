@@ -1,0 +1,1 @@
+product_cutout_edit,1,cutout_edit_resource,1,resource,A,0,,,,BTREE,

@@ -336,14 +336,18 @@ function pr_colorway_color_report(callable $on_row): array
             $stats['no_regions']++;
             continue;
         }
+        $bad = pr_cutout_bad_map([$resource])[$resource] ?? [];
         foreach ($boxes as $i => $_bbox) {
+            if (pr_bag_cutout_is_bad($bad, (int)$i)) {
+                continue;      # a bad cutout's mask is not a colorway source (#67)
+            }
             $hist = pr_cutout_color_histogram(pr_mask_file($resource, $checksum, $i));
             if ($hist !== null) {
                 $hists[] = $hist;
             }
         }
         # Every region needs a masked cutout, or a multi-bag photo would be scored on part of it.
-        if ($hists === [] || count($hists) !== count($boxes)) {
+        if ($hists === [] || count($hists) !== count($boxes) - count($bad)) {
             $stats['no_alpha_cutout']++;
             continue;
         }

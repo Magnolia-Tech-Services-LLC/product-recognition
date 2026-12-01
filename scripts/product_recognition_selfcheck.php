@@ -988,6 +988,80 @@ require __DIR__ . '/product_recognition_selfcheck_sheet_credentials.php';
 require __DIR__ . '/product_recognition_selfcheck_regions_backfill.php';
 require __DIR__ . '/product_recognition_selfcheck_certain_queue.php';
 require __DIR__ . '/product_recognition_selfcheck_metadata_seeds.php';
+require __DIR__ . '/product_recognition_selfcheck_human_edit.php';
+
+# --- a human recut survives an automatic pass: the round trip on a real photo (#67) ---------------
+# NEEDS RESOURCESPACE and WRITES: it recuts cutout 0 of the photo named by PR_SELFCHECK_RESOURCE, lays the
+# automatic result back with pr_commit_regions (what the nightly does), checks the human mask and box are
+# still there, then restores the region row, edit rows and mask files it found. Use a throwaway test photo
+# only, and run it on live only with the owner's go. Unset PR_SELFCHECK_RESOURCE skips it.
+$pr_he_ref = (int)getenv('PR_SELFCHECK_RESOURCE');
+if ($pr_he_ref <= 0) {
+    printf("%-4s %s\n", 'skip', 'human recut round trip (set PR_SELFCHECK_RESOURCE to a throwaway test photo; live only with the owner\'s go)');
+} else {
+    $he_res = get_resource_data($pr_he_ref);
+    pr_check("PR_SELFCHECK_RESOURCE $pr_he_ref is a resource", $he_res !== false);
+    $he_cs = (string)$he_res['file_checksum'];
+    $he_row0 = ps_query('SELECT bbox, checksum FROM product_region WHERE resource = ?', ['i', $pr_he_ref]);
+    $he_edits0 = array_map('intval', array_column(ps_query('SELECT ref FROM product_cutout_edit WHERE resource = ?', ['i', $pr_he_ref]), 'ref'));
+    $he_files0 = [];
+    foreach (glob(pr_mask_dir() . '/' . $pr_he_ref . '_*') ?: [] as $f) {
+        $he_files0[$f] = (string)file_get_contents($f);
+    }
+    $he_boxes = pr_ensure_regions($pr_he_ref, $he_err);
+    if ($he_boxes === []) {
+        printf("%-4s %s\n", 'skip', 'human recut round trip (the photo has no cutouts: ' . ($he_err ?? 'none found') . ')');
+    } else {
+        $he_png = (string)base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==');
+        $he_old = $he_boxes[0];
+        $he_w = $he_old[2] - $he_old[0];
+        $he_h = $he_old[3] - $he_old[1];
+        $he_new = [round($he_old[0] + $he_w * 0.05, 4), round($he_old[1] + $he_h * 0.05, 4), round($he_old[2] - $he_w * 0.05, 4), round($he_old[3] - $he_h * 0.05, 4)];
+        $he_results = [];
+        try {
+            $he_saved = pr_cutout_edit_save($pr_he_ref, $he_cs, 0, $he_new, ['v' => 1, 'box' => $he_new, 'points' => []], $he_png, 'selfcheck', 0, $he_old);
+            $he_results['human recut: saved and applied to cutout 0'] = ($he_saved['ok'] && ($he_saved['index'] ?? -1) === 0);
+            $he_mask = pr_mask_file($pr_he_ref, $he_cs, 0);
+            $he_results['human recut: its mask bytes are on disk'] = (is_file($he_mask) && file_get_contents($he_mask) === $he_png);
+            # The nightly: the automatic list comes back from /segment or the studio trim, then the commit lays the edit over it.
+            pr_commit_regions($pr_he_ref, $he_cs, $he_boxes, [], pr_preview_path($pr_he_ref));
+            $he_after = pr_decode_bboxes((string)ps_value('SELECT bbox AS value FROM product_region WHERE resource = ?', ['i', $pr_he_ref], ''));
+            $he_found = false;
+            foreach ($he_after as $b) {
+                $he_found = $he_found || pr_cutout_edit_iou($b, $he_new) > 0.999;
+            }
+            $he_results['after an automatic commit the stored box list still has the human box'] = $he_found;
+            $he_results['after an automatic commit the human mask bytes are unchanged'] = (is_file($he_mask) && file_get_contents($he_mask) === $he_png);
+            $he_results['after an automatic commit the edit row still exists with its mask'] =
+                     ((int)ps_value('SELECT COUNT(*) AS value FROM product_cutout_edit WHERE resource = ? AND mask_png IS NOT NULL', ['i', $pr_he_ref], 0) >= 1);
+        } finally {
+            foreach (ps_query('SELECT ref FROM product_cutout_edit WHERE resource = ?', ['i', $pr_he_ref]) as $e) {
+                if (!in_array((int)$e['ref'], $he_edits0, true)) {
+                    ps_query('DELETE FROM product_cutout_edit WHERE ref = ?', ['i', (int)$e['ref']]);
+                }
+            }
+            if ($he_row0 === []) {
+                ps_query('DELETE FROM product_region WHERE resource = ?', ['i', $pr_he_ref]);
+            } else {
+                ps_query('INSERT INTO product_region (resource, bbox, checksum) VALUES (?,?,?) AS new
+                          ON DUPLICATE KEY UPDATE bbox = new.bbox, checksum = new.checksum',
+                         ['i', $pr_he_ref, 's', (string)$he_row0[0]['bbox'], 's', (string)$he_row0[0]['checksum']]);
+            }
+            pr_purge_masks($pr_he_ref);
+            foreach ($he_files0 as $f => $bytes) {
+                file_put_contents($f, $bytes);
+            }
+            pr_bag_forget_cutouts($pr_he_ref);
+        }
+        # Checked only after the restore: pr_check() exits on a failure and would skip it.
+        foreach ($he_results as $he_label => $he_ok) {
+            pr_check($he_label, $he_ok);
+        }
+        pr_check('human recut: state restored (region row and edit rows are as found)',
+                 ps_query('SELECT bbox, checksum FROM product_region WHERE resource = ?', ['i', $pr_he_ref]) === $he_row0
+                 && array_map('intval', array_column(ps_query('SELECT ref FROM product_cutout_edit WHERE resource = ?', ['i', $pr_he_ref]), 'ref')) === $he_edits0);
+    }
+}
 
 # --- no live row points at a deleted product node -----------------------------------------
 # The failure this guards is silent by construction: pr_open_suggestions() INNER JOINs `node`,

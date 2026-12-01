@@ -1,5 +1,43 @@
 <?php
 /**
+ * The inside of one Fix cutout block: the preview with a drawing layer, the buttons and a status line.
+ * region -1 is the photo-level "add a missing cutout" block (no Bad toggle, no current box).
+ *
+ * @param array<int,float> $box the cutout box the person is looking at (empty when adding)
+ */
+if (!function_exists('pr_view_fix_controls')) {
+    function pr_view_fix_controls(int $region, string $pre_url, array $box, string $checksum, int $ref, array $lang, bool $can_bad): void
+    {
+        ?>
+        <form class="pr-fix-form" onsubmit="return false;">
+            <?php generateFormToken('pr_cutout_edit'); ?>
+            <input type="hidden" name="resource" value="<?php echo $ref; ?>" />
+            <input type="hidden" name="region" value="<?php echo $region; ?>" />
+            <input type="hidden" name="file_checksum" value="<?php echo escape($checksum); ?>" />
+            <input type="hidden" name="bbox" value="<?php echo escape(json_encode($box)); ?>" />
+            <?php if ($region >= 0) { ?>
+            <p><?php echo escape($lang['product_recognition_recut_help']); ?></p>
+            <?php } ?>
+            <div class="pr-fix-stage" style="position:relative;display:inline-block;max-width:100%;">
+                <img class="pr-fix-img" src="<?php echo escape($pre_url); ?>" alt="" draggable="false"
+                     style="display:block;max-width:100%;height:auto;user-select:none;-webkit-user-select:none;" />
+                <canvas class="pr-fix-canvas" tabindex="-1"
+                        style="position:absolute;left:0;top:0;width:100%;height:100%;touch-action:none;cursor:crosshair;"></canvas>
+            </div>
+            <div>
+                <button type="button" class="pr-fix-go"><?php echo escape($lang['product_recognition_recut_go']); ?></button>
+                <button type="button" class="pr-fix-clear"><?php echo escape($lang['product_recognition_recut_clear']); ?></button>
+                <?php if ($can_bad) { ?>
+                <button type="button" class="pr-fix-bad"><?php echo escape($lang['product_recognition_recut_mark_bad']); ?></button>
+                <?php } ?>
+            </div>
+            <div class="pr-fix-msg" role="status" aria-live="polite"></div>
+        </form>
+        <?php
+    }
+}
+
+/**
  * Faces-style panel on view.php: a masked cutout when we have a region, otherwise
  * the preview plus Model / Colorway / Collaboration pickers.
  *
@@ -42,6 +80,30 @@ function HookProduct_recognitionViewCustompanels()
     $bag_panel = $bag_live ? pr_bag_panel_state((int)$ref, $checksum) : [];
     $bag_boxes = $bag_cuts['bboxes'] ?? [];
     $bag_status = getval('pr_bag', '');
+    # Fix cutout needs only the accept permission and a live photo with stored regions (not the bag feature).
+    $fix_cuts = $can_decide ? (pr_bag_current_cutouts([(int)$ref])[(int)$ref] ?? null) : null;
+    # pr_bag_current_cutouts gives bboxes=[] both for "no region row / stale stamp" and for a real row of zero
+    # boxes. A recut needs the row (pr_cutout_edit_live answers "changed" without it), so the Fix and Add
+    # controls show only for a photo with a current-stamp row. A current row of zero boxes keeps the Add
+    # control (nothing found is exactly when a person adds the missing cutout) and shows no per-cutout fix.
+    $fix_live = $fix_cuts !== null && pr_region_row_is_current(
+        ps_query('SELECT bbox, checksum FROM product_region WHERE resource = ?', ['i', (int)$ref]),
+        $checksum
+    );
+    $fix_boxes = $fix_cuts['bboxes'] ?? [];
+    $bad_idx = $fix_live ? (pr_cutout_bad_map([(int)$ref])[(int)$ref] ?? []) : [];
+    $fix_prompts = [];
+    if ($fix_live) {
+        $fix_edits = pr_cutout_edits_load((int)$ref, $checksum);
+        foreach (pr_cutout_edit_bind($fix_edits, $fix_boxes) as $fix_e => $fix_r) {
+            $fix_p = ($fix_edits[$fix_e]['prompt'] ?? null) !== null ? json_decode((string)$fix_edits[$fix_e]['prompt'], true) : null;
+            if (is_array($fix_p)) {
+                $fix_prompts[$fix_r] = $fix_p;
+            }
+        }
+    }
+    $fix_url = $baseurl . '/plugins/product_recognition/pages/recut.php';
+    $fix_pre = get_resource_path((int)$ref, false, 'pre', false, 'jpg');
     $catalog = $can_decide ? pr_catalog_picker_rows() : [];
     $catalog_empty = $can_decide && $catalog === [];
     # Model options = field leaves (native vocabulary), not sheet-literal catalog strings.
@@ -70,7 +132,7 @@ function HookProduct_recognitionViewCustompanels()
     $review_status = getval('pr_review', '');
     $ref_action_status = getval('pr_ref', '');
     ?>
-    <div class="RecordBox">
+    <div class="RecordBox pr-panel" data-pr-resource="<?php echo (int)$ref; ?>">
         <div class="RecordPanel">
             <div class="Title"><?php echo escape($lang['product_recognition_detected']); ?></div>
             <?php
@@ -109,6 +171,7 @@ function HookProduct_recognitionViewCustompanels()
                 'need_product' => 'product_recognition_bag_need_product',
                 'need_colorway' => 'product_recognition_bag_need_colorway',
                 'need_cutout' => 'product_recognition_bag_need_cutout',
+                'bad_cutout' => 'product_recognition_bag_bad_cutout',
                 'no_tables' => 'product_recognition_bag_no_tables',
                 'failed' => 'product_recognition_ref_failed',
             ];
@@ -182,6 +245,7 @@ function HookProduct_recognitionViewCustompanels()
                                 'ref' => (int)$ref,
                                 'i' => (int)$row['region'],
                                 'c' => substr($checksum, 0, 12),
+                                'v' => (int)pr_quiet_read(static fn() => filemtime($mask)),
                             ];
                             if (!empty($k)) {
                                 $mask_params['k'] = $k;
@@ -222,6 +286,7 @@ function HookProduct_recognitionViewCustompanels()
                             }
                         }
                         $picker_id = 'pr-picker-' . (int)$ref . '-' . (int)$row['region'];
+                        $is_bad = in_array((int)$row['region'], $bad_idx, true);
                         $confidence_html = $row['confidence'] !== null
                             ? escape(sprintf('%.0f%%', 100 * (float)$row['confidence']))
                             : escape($lang['product_recognition_from_tag']);
@@ -242,7 +307,7 @@ function HookProduct_recognitionViewCustompanels()
                     ?>
                     <tr>
                         <td rowspan="2">
-                            <img src="<?php echo escape($thumb_url); ?>"
+                            <img src="<?php echo escape($thumb_url); ?>" data-pr-thumb="<?php echo (int)$row['region']; ?>"
                                  alt="<?php echo escape($row['product']); ?>"
                                  style="max-width:200px;max-height:200px;display:block;" />
                             <?php if ($facets['category'] !== '') { ?>
@@ -396,7 +461,8 @@ function HookProduct_recognitionViewCustompanels()
                                 <?php } ?>
                                 <button type="submit"><?php echo escape($lang['product_recognition_find_other']); ?></button>
                             </form>
-                            <?php if (empty($row['fallback']) && $bag_live) {
+                            <span class="pr-bag-ui" data-region="<?php echo (int)$row['region']; ?>">
+                            <?php if (empty($row['fallback']) && $bag_live && !$is_bad) {
                                 $bag_here = $bag_panel[(int)$row['region']] ?? ['seed' => null, 'match' => null];
                                 # The seed form posts $bag_pre (see above); the picker's colorway select keeps the photo-level default Apply always had.
                                 ?>
@@ -454,6 +520,7 @@ function HookProduct_recognitionViewCustompanels()
                             <?php } ?>
                             <?php } ?>
                             <?php } ?>
+                            </span>
                             <?php if (empty($row['fallback']) && pr_bag_disabled_reason() === 'tables') { ?>
                             <div><?php echo escape($lang['product_recognition_bag_no_tables']); ?></div>
                             <?php } ?>
@@ -546,8 +613,35 @@ function HookProduct_recognitionViewCustompanels()
                         </td>
                     </tr>
                         <?php } ?>
+                    <?php
+                        if ($fix_live && empty($row['fallback']) && isset($fix_boxes[(int)$row['region']])) {
+                            $fix_i = (int)$row['region'];
+                            $fix_box = $fix_boxes[$fix_i];
+                            $fix_init = $fix_prompts[$fix_i] ?? ['v' => 1, 'box' => $fix_box, 'points' => []];
+                    ?>
+                    <tr class="pr-fix-row">
+                        <td colspan="4">
+                            <div class="pr-fix-badge" data-region="<?php echo $fix_i; ?>"
+                                 <?php echo $is_bad ? '' : 'hidden'; ?>><strong><?php echo escape($lang['product_recognition_recut_bad_badge']); ?></strong></div>
+                            <details class="pr-fix" data-region="<?php echo $fix_i; ?>"
+                                     data-bad="<?php echo $is_bad ? '1' : '0'; ?>"
+                                     data-cutbox="<?php echo escape(json_encode($fix_box)); ?>"
+                                     data-prompt="<?php echo escape(json_encode($fix_init)); ?>">
+                                <summary><?php echo escape($lang['product_recognition_recut_fix']); ?></summary>
+                                <?php pr_view_fix_controls($fix_i, $fix_pre, $fix_box, $checksum, (int)$ref, $lang, true); ?>
+                            </details>
+                        </td>
+                    </tr>
+                    <?php } ?>
                     <?php } ?>
                 </table>
+                <?php if ($fix_live) { ?>
+                <details class="pr-fix" data-region="-1" data-bad="0" data-cutbox="null" data-prompt="null">
+                    <summary><?php echo escape($lang['product_recognition_recut_add']); ?></summary>
+                    <p><?php echo escape($lang['product_recognition_recut_add_help']); ?></p>
+                    <?php pr_view_fix_controls(-1, $fix_pre, [], $checksum, (int)$ref, $lang, false); ?>
+                </details>
+                <?php } ?>
             </div>
         </div>
     </div>
@@ -807,6 +901,235 @@ function HookProduct_recognitionViewCustompanels()
                 }
             });
         });
+    })();
+    </script>
+    <?php } ?>
+    <?php if ($fix_live) { ?>
+    <script type="application/json" id="pr-fix-json"><?php
+        echo json_encode([
+            'url' => $fix_url,
+            'text' => [
+                'go' => $lang['product_recognition_recut_go'],
+                'working' => $lang['product_recognition_recut_working'],
+                'need_mark' => $lang['product_recognition_recut_need_mark'],
+                'saved' => $lang['product_recognition_recut_saved'],
+                'reload' => $lang['product_recognition_recut_reload'],
+                'mark_bad' => $lang['product_recognition_recut_mark_bad'],
+                'unmark_bad' => $lang['product_recognition_recut_unmark_bad'],
+                'marked' => $lang['product_recognition_recut_marked'],
+                'unmarked' => $lang['product_recognition_recut_unmarked'],
+                'failed' => $lang['product_recognition_recut_failed'],
+            ],
+        ], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS);
+    ?></script>
+    <script>
+    (function () {
+        // pr-fix-pure-begin (no DOM here: exercised headless with node)
+        var MIN_SIDE = 0.01, MAX_POINTS = 32, DRAG_PX = 5;
+        function clamp01(n) { return n < 0 ? 0 : (n > 1 ? 1 : n); }
+        function round4(n) { return Math.round(n * 10000) / 10000; }
+        function toFrac(clientX, clientY, rect) {
+            if (!rect || rect.width <= 0 || rect.height <= 0) { return null; }
+            return {x: clamp01((clientX - rect.left) / rect.width), y: clamp01((clientY - rect.top) / rect.height)};
+        }
+        function isDrag(dxPx, dyPx) { return Math.abs(dxPx) >= DRAG_PX || Math.abs(dyPx) >= DRAG_PX; }
+        function boxFromDrag(a, b) {
+            var box = [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y)];
+            return (box[2] - box[0] < MIN_SIDE || box[3] - box[1] < MIN_SIDE) ? null : box;
+        }
+        // state: {box: [x1,y1,x2,y2]|null, points: [{x,y,label}]}; label 1 includes, 0 excludes.
+        function addPoint(state, p, label) {
+            if (state.points.length >= MAX_POINTS) { return false; }
+            state.points.push({x: p.x, y: p.y, label: label});
+            return true;
+        }
+        function buildPrompt(state) {
+            var box = state.box ? state.box.map(function (n) { return round4(clamp01(n)); }) : null;
+            var points = state.points.map(function (p) {
+                return {x: round4(clamp01(p.x)), y: round4(clamp01(p.y)), label: p.label ? 1 : 0};
+            });
+            var hasInclude = points.some(function (p) { return p.label === 1; });
+            if (!box && !hasInclude) { return null; }
+            return {v: 1, box: box, points: points};
+        }
+        function stateFromPrompt(prompt, cutBox) {
+            var src = prompt && prompt.v === 1 ? prompt : {box: cutBox || null, points: []};
+            return {
+                box: src.box && src.box.length === 4 ? src.box.slice() : null,
+                points: (src.points || []).map(function (p) { return {x: p.x, y: p.y, label: p.label ? 1 : 0}; })
+            };
+        }
+        // pr-fix-pure-end
+        var cfgEl = document.getElementById('pr-fix-json');
+        if (!cfgEl) { return; }
+        var cfg = JSON.parse(cfgEl.textContent);
+        var T = cfg.text;
+
+        function bind(root) {
+            if (root.getAttribute('data-bound') === '1') { return; }
+            root.setAttribute('data-bound', '1');
+            var region = parseInt(root.getAttribute('data-region'), 10);
+            // Every lookup below stays inside this photo's panel: a modal and the central page can each hold one.
+            var panel = root.closest('.pr-panel') || root.parentNode;
+            var form = root.querySelector('form.pr-fix-form');
+            var img = root.querySelector('.pr-fix-img');
+            var canvas = root.querySelector('.pr-fix-canvas');
+            var msg = root.querySelector('.pr-fix-msg');
+            var goBtn = root.querySelector('.pr-fix-go');
+            var clearBtn = root.querySelector('.pr-fix-clear');
+            var badBtn = root.querySelector('.pr-fix-bad');
+            var cutBox = null, prompt = null;
+            try { cutBox = JSON.parse(root.getAttribute('data-cutbox')); } catch (e) {}
+            try { prompt = JSON.parse(root.getAttribute('data-prompt')); } catch (e) {}
+            var state = stateFromPrompt(prompt, cutBox);
+            var drag = null, busy = false;
+
+            function say(text, bad) {
+                msg.textContent = text || '';
+                msg.style.color = bad ? '#b00020' : '';
+            }
+            function layout() {
+                var w = img.clientWidth, h = img.clientHeight;
+                if (!w || !h) { return; }
+                var dpr = window.devicePixelRatio || 1;
+                canvas.width = Math.round(w * dpr);
+                canvas.height = Math.round(h * dpr);
+                draw();
+            }
+            function rectPx(box, w, h) { return [box[0] * w, box[1] * h, (box[2] - box[0]) * w, (box[3] - box[1]) * h]; }
+            function draw() {
+                var ctx = canvas.getContext('2d');
+                var w = canvas.width, h = canvas.height, s = w / (img.clientWidth || 1);
+                ctx.clearRect(0, 0, w, h);
+                var r;
+                if (cutBox) {
+                    r = rectPx(cutBox, w, h);
+                    ctx.setLineDash([6 * s, 4 * s]); ctx.lineWidth = 2 * s; ctx.strokeStyle = '#1e6fd9';
+                    ctx.strokeRect(r[0], r[1], r[2], r[3]);
+                }
+                ctx.setLineDash([]);
+                var shown = drag && drag.moved ? boxFromDrag(drag.a, drag.b) : state.box;
+                if (shown) {
+                    r = rectPx(shown, w, h);
+                    ctx.lineWidth = 2 * s; ctx.strokeStyle = '#f08c00';
+                    ctx.strokeRect(r[0], r[1], r[2], r[3]);
+                }
+                state.points.forEach(function (p) {
+                    ctx.beginPath();
+                    ctx.arc(p.x * w, p.y * h, 6 * s, 0, 2 * Math.PI);
+                    ctx.fillStyle = p.label ? '#1a9d3c' : '#d6282b';
+                    ctx.fill();
+                    ctx.lineWidth = 2 * s; ctx.strokeStyle = '#fff'; ctx.stroke();
+                });
+            }
+            function frac(e) { return toFrac(e.clientX, e.clientY, canvas.getBoundingClientRect()); }
+
+            canvas.addEventListener('contextmenu', function (e) {
+                e.preventDefault();
+                if (busy) { return; }
+                var p = frac(e);
+                if (p && addPoint(state, p, 0)) { say(''); draw(); }
+            });
+            canvas.addEventListener('pointerdown', function (e) {
+                if (e.button !== 0 || e.ctrlKey || busy) { return; }
+                var p = frac(e);
+                if (!p) { return; }
+                drag = {a: p, b: p, x0: e.clientX, y0: e.clientY, moved: false, shift: e.shiftKey};
+                try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+                e.preventDefault();
+            });
+            canvas.addEventListener('pointermove', function (e) {
+                if (!drag) { return; }
+                if (!drag.moved && isDrag(e.clientX - drag.x0, e.clientY - drag.y0)) { drag.moved = true; }
+                if (drag.moved) { drag.b = frac(e) || drag.b; draw(); }
+            });
+            canvas.addEventListener('pointerup', function (e) {
+                if (!drag) { return; }
+                var d = drag;
+                drag = null;
+                try { canvas.releasePointerCapture(e.pointerId); } catch (err) {}
+                if (d.moved) {
+                    var box = boxFromDrag(d.a, frac(e) || d.b);
+                    if (box) { state.box = box; say(''); }
+                } else if (addPoint(state, d.a, d.shift ? 0 : 1)) {
+                    say('');
+                }
+                draw();
+            });
+            canvas.addEventListener('pointercancel', function () { drag = null; draw(); });
+
+            clearBtn.addEventListener('click', function () {
+                state.box = null; state.points = []; say(''); draw();
+            });
+
+            function post(fields) {
+                var fd = new FormData(form);
+                Object.keys(fields).forEach(function (k) { fd.set(k, fields[k]); });
+                return fetch(cfg.url, {method: 'POST', body: fd, credentials: 'same-origin', headers: {'Accept': 'application/json'}})
+                    .then(function (res) { return res.text(); })
+                    .then(function (text) {
+                        try { return JSON.parse(text); } catch (e) { return {ok: false, error: T.failed}; }
+                    }, function () { return {ok: false, error: T.failed}; });
+            }
+            function setBusy(on) {
+                busy = on;
+                goBtn.disabled = on; clearBtn.disabled = on;
+                if (badBtn) { badBtn.disabled = on; }
+                goBtn.textContent = on ? T.working : T.go;
+            }
+
+            goBtn.addEventListener('click', function () {
+                var p = buildPrompt(state);
+                if (!p) { say(T.need_mark, true); return; }
+                say(''); setBusy(true);
+                post({'do': 'recut', prompt: JSON.stringify(p)}).then(function (r) {
+                    setBusy(false);
+                    if (!r.ok) { say(r.error || T.failed, true); return; }
+                    if (region >= 0) {
+                        var thumb = panel.querySelector('img[data-pr-thumb="' + region + '"]');
+                        if (thumb && r.mask_url) { thumb.src = r.mask_url; }
+                        cutBox = r.bbox;
+                        form.querySelector('[name=bbox]').value = JSON.stringify(r.bbox);
+                        // The seed form of this cutout posts the box it was drawn with: keep it on the new box.
+                        panel.querySelectorAll('.pr-bag-ui[data-region="' + region + '"] form.pr-bag-tag input[name=bbox]').forEach(function (el) {
+                            el.value = JSON.stringify(r.bbox);
+                        });
+                        say(T.saved);
+                    } else {
+                        say(T.saved + ' ' + T.reload);
+                    }
+                    draw();
+                });
+            });
+
+            if (badBtn) {
+                var isBad = root.getAttribute('data-bad') === '1';
+                var badge = panel.querySelector('.pr-fix-badge[data-region="' + region + '"]');
+                var syncBad = function () {
+                    badBtn.textContent = isBad ? T.unmark_bad : T.mark_bad;
+                    if (badge) { badge.hidden = !isBad; }
+                    panel.querySelectorAll('.pr-bag-ui[data-region="' + region + '"]').forEach(function (el) { el.hidden = isBad; });
+                };
+                syncBad();
+                badBtn.addEventListener('click', function () {
+                    setBusy(true);
+                    post({'do': isBad ? 'unbad' : 'bad'}).then(function (r) {
+                        setBusy(false);
+                        if (!r.ok) { say(r.error || T.failed, true); return; }
+                        isBad = !!r.bad;
+                        syncBad();
+                        say(isBad ? T.marked : T.unmarked + (panel.querySelector('.pr-bag-ui[data-region="' + region + '"] form') ? '' : ' ' + T.reload));
+                    });
+                });
+            }
+
+            img.addEventListener('load', layout);
+            root.addEventListener('toggle', layout);
+            window.addEventListener('resize', layout);
+            if (window.ResizeObserver) { new ResizeObserver(layout).observe(img); }
+            layout();
+        }
+        document.querySelectorAll('details.pr-fix').forEach(bind);
     })();
     </script>
     <?php } ?>

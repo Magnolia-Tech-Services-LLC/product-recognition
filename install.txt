@@ -63,6 +63,11 @@ Known limit: a tag a person adds again by hand after the automatic write (includ
 field) cannot be told apart from the pass's, and undo removes it.
 The first writing run after deploying adds two columns to product_bag_match (auto_run, kept_written).
 
+Human cutout edits (#67): product_cutout_edit (dbstruct/) holds a person's recut, added cutout or
+Bad cutout mark, one row per cutout lineage, with the mask as a blob. Unlike the lazy tables below,
+ResourceSpace creates it from dbstruct/ when the plugin is upgraded. The automatic passes lay these
+rows back over what they compute, so a nightly or --regions run never overwrites them.
+
 Database structure: the feature adds three tables (product_bag_tag, product_cutout_feature,
 product_bag_match). They are created by the CLI writing modes (--cutout-features,
 --import-bag-tags, --bag-match, --all), the first time one runs after deploying this plugin

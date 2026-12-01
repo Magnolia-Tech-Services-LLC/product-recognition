@@ -84,6 +84,16 @@ pr_check("ignored: features given up or unusable are out; ok, not yet computed, 
          && $ms_ids($ms_run([$ms_photo(43, ['feature' => ['status' => 'ok', 'attempts' => 1]]), $ms_photo(44),
                              $ms_photo(45, ['feature' => ['status' => 'attempt', 'attempts' => 1]])])) === [43, 44, 45]);
 
+pr_check("ignored: a photo whose one cutout is marked bad is out before the cap, and takes no slot from a good one",
+         $ms_ids($ms_run([$ms_photo(46, ['bad' => true]), $ms_photo(47, ['bad' => false]), $ms_photo(48)])) === [47, 48]
+         && $ms_run([$ms_photo(46, ['bad' => true])])['counts']['one_cutout'] === 1
+         && $ms_run([$ms_photo(46, ['bad' => true])])['counts']['not_ignored'] === 0);
+$ms_bad_pool = $ms_run([$ms_photo(81, ['bad' => true]), $ms_photo(82), $ms_photo(83)]);
+pr_check("ignored: with a cap of 1, the bad cutout does not eat the slot (the good photo is picked)",
+         array_map(static fn(array $c): int => $c['resource'], pr_metadata_seed_select($ms_bad_pool['candidates'], 1)['picks']) === [82]);
+pr_check("ignored: the loader asks pr_cutout_bad_map and feeds it to the filter",
+         str_contains(file_get_contents(dirname(__DIR__) . '/include/product_recognition_metadata_seeds.php'), 'pr_cutout_bad_map($ids)'));
+
 # --- studio test (the one pr_studio_seed uses) --------------------------------------------
 pr_check("studio: /studio/, ecomm, jpeg_hr, png_hr count; /lifestyle/ never does, even beside one of them",
          pr_metadata_seed_studio_path('/Dropbox/Loma/Studio/a.jpg') === true
