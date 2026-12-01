@@ -445,7 +445,7 @@ function HookProduct_recognitionViewCustompanels()
                                 <?php generateFormToken('pr_reference'); ?>
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
                                 <input type="hidden" name="region" value="<?php echo (int)$row['region']; ?>" />
-                                <input type="hidden" name="action" value="pin" />
+                                <input type="hidden" name="pr_action" value="pin" />
                                 <?php if ($can_seed_pin) { ?>
                                 <input type="hidden" name="file_checksum" value="<?php echo escape($checksum); ?>" />
                                 <input type="hidden" name="bbox" value="<?php echo escape(json_encode($bag_boxes[(int)$row['region']] ?? [])); ?>" />
@@ -469,7 +469,7 @@ function HookProduct_recognitionViewCustompanels()
                                 <?php generateFormToken('pr_reference'); ?>
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
                                 <input type="hidden" name="region" value="<?php echo (int)$row['region']; ?>" />
-                                <input type="hidden" name="action" value="unpin" />
+                                <input type="hidden" name="pr_action" value="unpin" />
                                 <?php if ($can_seed_pin) { ?>
                                 <input type="hidden" name="file_checksum" value="<?php echo escape($checksum); ?>" />
                                 <input type="hidden" name="bbox" value="<?php echo escape(json_encode($bag_boxes[(int)$row['region']] ?? [])); ?>" />
@@ -485,7 +485,7 @@ function HookProduct_recognitionViewCustompanels()
                                   onsubmit="return <?php echo $post_js; ?>(this, true);">
                                 <?php generateFormToken('pr_reference'); ?>
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
-                                <input type="hidden" name="action" value="exclude" />
+                                <input type="hidden" name="pr_action" value="exclude" />
                                 <?php if ($in_modal) { ?>
                                 <input type="hidden" name="modal" value="true" />
                                 <?php } ?>
@@ -533,7 +533,7 @@ function HookProduct_recognitionViewCustompanels()
                             <form method="post" action="<?php echo escape($review); ?>" style="display:inline;"
                                   onsubmit="return <?php echo $post_js; ?>(this, true);">
                                 <?php generateFormToken('pr_bag_review'); ?>
-                                <input type="hidden" name="action" value="<?php echo escape($bag_action); ?>" />
+                                <input type="hidden" name="pr_action" value="<?php echo escape($bag_action); ?>" />
                                 <input type="hidden" name="match" value="<?php echo (int)$bag_here['match']['ref']; ?>" />
                                 <input type="hidden" name="from" value="view" />
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
@@ -555,7 +555,7 @@ function HookProduct_recognitionViewCustompanels()
                             <form method="post" action="<?php echo escape($review); ?>" style="display:inline;"
                                   onsubmit="return <?php echo $post_js; ?>(this, true);">
                                 <?php generateFormToken('pr_review'); ?>
-                                <input type="hidden" name="action" value="<?php echo escape($pr_action); ?>" />
+                                <input type="hidden" name="pr_action" value="<?php echo escape($pr_action); ?>" />
                                 <input type="hidden" name="suggestion" value="<?php echo (int)$row['suggestion']; ?>" />
                                 <input type="hidden" name="from" value="view" />
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
@@ -596,7 +596,7 @@ function HookProduct_recognitionViewCustompanels()
                                 <?php generateFormToken('pr_reference'); ?>
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
                                 <input type="hidden" name="region" value="<?php echo (int)$row['region']; ?>" />
-                                <input type="hidden" name="action" value="pin" />
+                                <input type="hidden" name="pr_action" value="pin" />
                                 <input type="hidden" name="model_text"
                                        value="<?php echo escape($pre['model_text'] !== '' ? $pre['model_text'] : $tagged_model); ?>" />
                                 <?php if ($in_modal) { ?>
@@ -610,7 +610,7 @@ function HookProduct_recognitionViewCustompanels()
                                   onsubmit="return <?php echo $post_js; ?>(this, true);">
                                 <?php generateFormToken('pr_reference'); ?>
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
-                                <input type="hidden" name="action" value="unpin" />
+                                <input type="hidden" name="pr_action" value="unpin" />
                                 <?php if ($in_modal) { ?>
                                 <input type="hidden" name="modal" value="true" />
                                 <?php } ?>
@@ -622,7 +622,7 @@ function HookProduct_recognitionViewCustompanels()
                                   onsubmit="return <?php echo $post_js; ?>(this, true);">
                                 <?php generateFormToken('pr_reference'); ?>
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
-                                <input type="hidden" name="action" value="exclude" />
+                                <input type="hidden" name="pr_action" value="exclude" />
                                 <?php if ($in_modal) { ?>
                                 <input type="hidden" name="modal" value="true" />
                                 <?php } ?>
@@ -636,7 +636,7 @@ function HookProduct_recognitionViewCustompanels()
                             <form method="post" action="<?php echo escape($review); ?>" style="display:inline;"
                                   onsubmit="return <?php echo $post_js; ?>(this, true);">
                                 <?php generateFormToken('pr_review'); ?>
-                                <input type="hidden" name="action" value="<?php echo escape($pr_action); ?>" />
+                                <input type="hidden" name="pr_action" value="<?php echo escape($pr_action); ?>" />
                                 <input type="hidden" name="suggestion" value="<?php echo (int)$row['suggestion']; ?>" />
                                 <input type="hidden" name="from" value="view" />
                                 <input type="hidden" name="resource" value="<?php echo (int)$ref; ?>" />
@@ -894,16 +894,34 @@ function HookProduct_recognitionViewCustompanels()
             fillFacets(form, false, true);
             fillColorway(form);
         });
-        // The sub-class select posts with the apply form. Keep the __base__ sentinel off the
-        // wire: a disabled control is not serialized. Capture phase, so it runs before the
-        // inline onsubmit serializes.
+        // Sync external form="..." selects into hidden inputs inside the picker form before
+        // jQuery(form).serialize() runs in ModalPost/CentralSpacePost, and keep __base__ off the wire.
         document.querySelectorAll('form.pr-picker').forEach(function (form) {
             form.addEventListener('submit', function () {
                 var sub = facetSelect(form, 'subclass');
-                if (sub && sub.value === BASE) {
-                    sub.disabled = true;
-                    setTimeout(function () { sub.disabled = false; }, 0);
-                }
+                var sub2 = facetSelect(form, 'subclass2');
+                var cw = colorSelectFor(form);
+                var pairs = [
+                    ['subclass', sub && sub.value !== BASE ? sub.value : ''],
+                    ['subclass2', sub2 ? sub2.value : ''],
+                    ['colorway_text', cw ? cw.value : '']
+                ];
+                pairs.forEach(function (p) {
+                    var inp = form.querySelector('input[type=hidden][name="' + p[0] + '"]');
+                    if (!inp) {
+                        inp = document.createElement('input');
+                        inp.type = 'hidden';
+                        inp.name = p[0];
+                        form.appendChild(inp);
+                    }
+                    inp.value = p[1];
+                });
+                [sub, sub2, cw].forEach(function (el) {
+                    if (el && !form.contains(el)) {
+                        el.disabled = true;
+                        setTimeout(function () { el.disabled = false; }, 0);
+                    }
+                });
             }, true);
         });
         document.querySelectorAll('form.pr-find').forEach(function (form) {
@@ -1181,6 +1199,12 @@ function HookProduct_recognitionViewCustompanels()
                         var thumb = panel.querySelector('img[data-pr-thumb="' + region + '"]');
                         if (thumb && r.mask_url) { thumb.src = r.mask_url; }
                         if (resultImg && r.mask_url) { resultImg.src = r.mask_url; }
+                        var resId = panel && panel.getAttribute ? panel.getAttribute('data-pr-resource') : '';
+                        if (resId && r.mask_url) {
+                            document.querySelectorAll('img[data-pr-review-thumb="' + resId + '"][data-pr-review-region="' + region + '"]').forEach(function (im) {
+                                im.src = r.mask_url;
+                            });
+                        }
                         cutBox = r.bbox;
                         form.querySelector('[name=bbox]').value = JSON.stringify(r.bbox);
                         // The seed form of this cutout posts the box it was drawn with: keep it on the new box.
@@ -1195,6 +1219,12 @@ function HookProduct_recognitionViewCustompanels()
                         }
                         draw();
                     } else {
+                        var addResId = panel && panel.getAttribute ? panel.getAttribute('data-pr-resource') : '';
+                        if (addResId && r.mask_url) {
+                            document.querySelectorAll('img[data-pr-review-thumb="' + addResId + '"][data-pr-review-region=""]').forEach(function (im) {
+                                im.src = r.mask_url;
+                            });
+                        }
                         // Keep controls disabled while auto-reloading so a second click cannot add a duplicate cutout.
                         say(T.saved);
                         reloadView();
