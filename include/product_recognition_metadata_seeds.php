@@ -47,8 +47,8 @@ function pr_metadata_seed_is_studio(array $paths): bool
 /**
  * Run the filters over photos, in order, counting how many survive each step.
  *
- * @param list<array{resource:int,checksum:string,colorways:list<int>,names:list<int>,stamp:?string,bbox:string,seeded:bool,auto:list<array<string,mixed>>,feature:?array<string,mixed>}> $photos
- *        colorways and names are the photo's leaf nodes of the two fields; auto is pr_bag_auto_written() for the
+ * @param list<array{resource:int,checksum:string,colorways:list<int>,names:list<int>,stamp:?string,bbox:string,seeded:bool,auto:list<array<string,mixed>>,feature:?array<string,mixed>,bad?:bool}> $photos
+ *        bad: the photo's one cutout is marked bad (pr_cutout_bad_map); colorways and names are the photo's leaf nodes of the two fields; auto is pr_bag_auto_written() for the
  *        photo; feature is its region 0 feature row for the current file (null: none yet)
  * @param array{colorway_names:array<int,string>,catalog_colorways:array<string,true>,is_leaf_model:callable(int):bool,withheld:array<int,true>,binds:callable(int,int):bool} $deps
  *        catalog_colorways: pr_metadata_seed_catalog_colorways(), folded
@@ -101,6 +101,10 @@ function pr_metadata_seed_filter(array $photos, array $deps): array
         # wrote on this cutout, or whose cutout features failed for good or are unusable.
         $now = ['file_checksum' => $checksum, 'bboxes' => [0 => array_map('floatval', array_values((array)$boxes[0]))]];
         $feature = $photo['feature'] ?? null;
+        # A cutout a person marked bad takes no seed and no cap slot (pr_bag_seed_reason would ignore it).
+        if (!empty($photo['bad'])) {
+            continue;
+        }
         if (pr_bag_seed_from_auto(['name_node' => $name, 'colorway_node' => $colorway], 0, $now, (array)($photo['auto'] ?? []))
             || ($feature !== null && (pr_bag_feature_state($feature) === 'given_up'
                 || (pr_bag_feature_state($feature) === 'done' && (string)$feature['status'] !== 'ok')))) {
@@ -281,7 +285,11 @@ function pr_metadata_seed_run(int $per_pair, bool $dry_run): array
         $photos = [];
         foreach ($rows as $r) {
             $photos[(int)$r['ref']] = ['resource' => (int)$r['ref'], 'checksum' => (string)$r['file_checksum'], 'colorways' => [],
-                                       'names' => [], 'stamp' => null, 'bbox' => '', 'seeded' => false, 'auto' => [], 'feature' => null];
+                                       'names' => [], 'stamp' => null, 'bbox' => '', 'seeded' => false, 'auto' => [], 'feature' => null, 'bad' => false];
+        }
+        # Cutout indexes a person marked bad: those photos are dropped before the cap and the dry-run count.
+        foreach (pr_cutout_bad_map($ids) as $res => $bad_regions) {
+            $photos[(int)$res]['bad'] = pr_bag_cutout_is_bad($bad_regions, 0);
         }
         $marks = pr_bag_marks($ids);
         $params = pr_bag_int_params($ids);

@@ -641,8 +641,8 @@ function pr_studio_recut_ref(int $ref, bool $dry_run, ?string &$error = null): s
     if ($dry_run) {
         return 'dry';
     }
-    pr_commit_regions($ref, $checksum, $fresh, [], $path);
-    return 'recut';
+    pr_commit_regions($ref, $checksum, $fresh, [], $path, $error);
+    return $error !== null ? 'skip' : 'recut';
 }
 
 /**
@@ -920,7 +920,9 @@ function pr_write_mask_bytes(string $dest, string $bytes): bool
     if (!is_dir($dir) && !mkdir($dir, 0777, true) && !is_dir($dir)) {
         return false;
     }
-    $tmp = $dest . '.tmp';
+    # A unique temp name in the same directory: two writers of one mask (web recut, nightly) must not share a file.
+    # (Not tempnam: it makes the file 0600, and the web user must read the mask the CLI wrote.)
+    $tmp = $dest . '.' . bin2hex(random_bytes(6)) . '.tmp';
     if (file_put_contents($tmp, $bytes) === false || !rename($tmp, $dest)) {
         pr_unlink($tmp);
         return false;
@@ -990,6 +992,17 @@ function pr_region_stamp(string $checksum): string
 function pr_region_is_current_file(string $stored, string $checksum): bool
 {
     return $stored === $checksum || str_starts_with($stored, $checksum . ':');
+}
+
+/**
+ * Whether a product_region query result (rows of bbox, checksum) is the row for the file as it is now.
+ * An empty bbox with the current stamp is a real row: the photo was looked at and nothing was found.
+ *
+ * @param list<array<string,mixed>> $rows
+ */
+function pr_region_row_is_current(array $rows, string $checksum): bool
+{
+    return $checksum !== '' && $rows !== [] && (string)$rows[0]['checksum'] === pr_region_stamp($checksum);
 }
 
 /**
@@ -1131,21 +1144,23 @@ function pr_cached_regions(int $ref): array
  * @param list<array{0:float,1:float,2:float,3:float}> $boxes
  * @param list<string> $pngs
  */
-function pr_commit_regions(int $ref, string $checksum, array $boxes, array $pngs, ?string $path): array
+function pr_commit_regions(int $ref, string $checksum, array $boxes, array $pngs, ?string $path, ?string &$error = null): array
 {
-    # Serialised per photo against a web recut (pr_cutout_edit_apply_one). On a lock timeout the commit
-    # still runs: skipping it would leave the photo uncommitted for callers that expect a write.
-    $locked = pr_cutout_edit_lock($ref);
-    if (!$locked) {
-        logScript("product_recognition: region lock busy for resource $ref; committing without it");
+    # Serialised per photo against a web recut (pr_cutout_edit_apply_one). Without the lock a commit could lay
+    # an automatic cut over a person's edit saved a moment ago, so on a timeout nothing is written: $error is
+    # set (callers skip the photo and retry later, as for a down service) and the stored boxes come back.
+    if (!pr_cutout_edit_lock($ref)) {
+        $error = 'region lock busy, nothing written';
+        logScript("product_recognition: region lock busy for resource $ref; not committing regions");
+        $row = ps_query('SELECT bbox, checksum FROM product_region WHERE resource = ?', ['i', $ref]);
+        return ($row !== [] && (string)$row[0]['checksum'] === pr_region_stamp($checksum))
+            ? pr_decode_bboxes((string)$row[0]['bbox']) : [];
     }
     try {
         pr_commit_regions_locked($ref, $checksum, $boxes, $pngs, $path);
         return array_values($boxes);
     } finally {
-        if ($locked) {
-            pr_cutout_edit_unlock($ref);
-        }
+        pr_cutout_edit_unlock($ref);
     }
 }
 
@@ -1297,7 +1312,7 @@ function pr_ensure_regions(int $ref, ?string &$read_error = null, bool $force = 
             $pngs[] = $png;
         }
     }
-    return pr_commit_regions($ref, $checksum, $boxes, $pngs, $path);
+    return pr_commit_regions($ref, $checksum, $boxes, $pngs, $path, $read_error);
 }
 
 function pr_ensure_region(int $ref): ?array

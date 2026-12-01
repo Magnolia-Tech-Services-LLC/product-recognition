@@ -82,7 +82,14 @@ function HookProduct_recognitionViewCustompanels()
     $bag_status = getval('pr_bag', '');
     # Fix cutout needs only the accept permission and a live photo with stored regions (not the bag feature).
     $fix_cuts = $can_decide ? (pr_bag_current_cutouts([(int)$ref])[(int)$ref] ?? null) : null;
-    $fix_live = $fix_cuts !== null;
+    # pr_bag_current_cutouts gives bboxes=[] both for "no region row / stale stamp" and for a real row of zero
+    # boxes. A recut needs the row (pr_cutout_edit_live answers "changed" without it), so the Fix and Add
+    # controls show only for a photo with a current-stamp row. A current row of zero boxes keeps the Add
+    # control (nothing found is exactly when a person adds the missing cutout) and shows no per-cutout fix.
+    $fix_live = $fix_cuts !== null && pr_region_row_is_current(
+        ps_query('SELECT bbox, checksum FROM product_region WHERE resource = ?', ['i', (int)$ref]),
+        $checksum
+    );
     $fix_boxes = $fix_cuts['bboxes'] ?? [];
     $bad_idx = $fix_live ? (pr_cutout_bad_map([(int)$ref])[(int)$ref] ?? []) : [];
     $fix_prompts = [];
@@ -125,7 +132,7 @@ function HookProduct_recognitionViewCustompanels()
     $review_status = getval('pr_review', '');
     $ref_action_status = getval('pr_ref', '');
     ?>
-    <div class="RecordBox">
+    <div class="RecordBox pr-panel" data-pr-resource="<?php echo (int)$ref; ?>">
         <div class="RecordPanel">
             <div class="Title"><?php echo escape($lang['product_recognition_detected']); ?></div>
             <?php
@@ -962,6 +969,8 @@ function HookProduct_recognitionViewCustompanels()
             if (root.getAttribute('data-bound') === '1') { return; }
             root.setAttribute('data-bound', '1');
             var region = parseInt(root.getAttribute('data-region'), 10);
+            // Every lookup below stays inside this photo's panel: a modal and the central page can each hold one.
+            var panel = root.closest('.pr-panel') || root.parentNode;
             var form = root.querySelector('form.pr-fix-form');
             var img = root.querySelector('.pr-fix-img');
             var canvas = root.querySelector('.pr-fix-canvas');
@@ -1017,6 +1026,7 @@ function HookProduct_recognitionViewCustompanels()
 
             canvas.addEventListener('contextmenu', function (e) {
                 e.preventDefault();
+                if (busy) { return; }
                 var p = frac(e);
                 if (p && addPoint(state, p, 0)) { say(''); draw(); }
             });
@@ -1067,10 +1077,6 @@ function HookProduct_recognitionViewCustompanels()
                 if (badBtn) { badBtn.disabled = on; }
                 goBtn.textContent = on ? T.working : T.go;
             }
-            function rowEl(sel) {
-                var row = root.closest('tr.pr-fix-row');
-                return row ? row.parentNode.querySelector(sel) : null;
-            }
 
             goBtn.addEventListener('click', function () {
                 var p = buildPrompt(state);
@@ -1080,10 +1086,14 @@ function HookProduct_recognitionViewCustompanels()
                     setBusy(false);
                     if (!r.ok) { say(r.error || T.failed, true); return; }
                     if (region >= 0) {
-                        var thumb = document.querySelector('img[data-pr-thumb="' + region + '"]');
+                        var thumb = panel.querySelector('img[data-pr-thumb="' + region + '"]');
                         if (thumb && r.mask_url) { thumb.src = r.mask_url; }
                         cutBox = r.bbox;
                         form.querySelector('[name=bbox]').value = JSON.stringify(r.bbox);
+                        // The seed form of this cutout posts the box it was drawn with: keep it on the new box.
+                        panel.querySelectorAll('.pr-bag-ui[data-region="' + region + '"] form.pr-bag-tag input[name=bbox]').forEach(function (el) {
+                            el.value = JSON.stringify(r.bbox);
+                        });
                         say(T.saved);
                     } else {
                         say(T.saved + ' ' + T.reload);
@@ -1094,11 +1104,11 @@ function HookProduct_recognitionViewCustompanels()
 
             if (badBtn) {
                 var isBad = root.getAttribute('data-bad') === '1';
-                var badge = document.querySelector('.pr-fix-badge[data-region="' + region + '"]');
+                var badge = panel.querySelector('.pr-fix-badge[data-region="' + region + '"]');
                 var syncBad = function () {
                     badBtn.textContent = isBad ? T.unmark_bad : T.mark_bad;
                     if (badge) { badge.hidden = !isBad; }
-                    document.querySelectorAll('.pr-bag-ui[data-region="' + region + '"]').forEach(function (el) { el.hidden = isBad; });
+                    panel.querySelectorAll('.pr-bag-ui[data-region="' + region + '"]').forEach(function (el) { el.hidden = isBad; });
                 };
                 syncBad();
                 badBtn.addEventListener('click', function () {
@@ -1108,7 +1118,7 @@ function HookProduct_recognitionViewCustompanels()
                         if (!r.ok) { say(r.error || T.failed, true); return; }
                         isBad = !!r.bad;
                         syncBad();
-                        say(isBad ? T.marked : T.unmarked + (document.querySelector('.pr-bag-ui[data-region="' + region + '"] form') ? '' : ' ' + T.reload));
+                        say(isBad ? T.marked : T.unmarked + (panel.querySelector('.pr-bag-ui[data-region="' + region + '"] form') ? '' : ' ' + T.reload));
                     });
                 });
             }

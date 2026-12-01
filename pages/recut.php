@@ -4,6 +4,9 @@
  * bad. POST only, JSON out: {ok, error, mask_url, bbox, bad}. Never HTML, never a redirect.
  */
 include "../../../include/boot.php";
+# JSON endpoint: a lapsed session must answer with an error status, not redirect the fetch to the login page
+# (the standard ResourceSpace $ajax flag; no other page of this plugin answers JSON).
+$ajax = true;
 include "../../../include/authenticate.php";
 include_once dirname(__FILE__, 2) . "/include/product_recognition_functions.php";
 

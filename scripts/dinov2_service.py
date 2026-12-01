@@ -740,7 +740,7 @@ def recut_endpoint(image: UploadFile = File(...), prompt: str = Form(...)):
     return JSONResponse(content={
         "bbox": result["bbox"],
         "png_base64": base64.b64encode(result["png"]).decode("ascii"),
-        "model": "sam2_t",
+        "model": result["model"],
     })
 
 

@@ -505,6 +505,7 @@ function pr_cutout_edit_apply_locked(int $ref, string $checksum, int $index, arr
         return ['ok' => false, 'error' => $live['error']];
     }
     $boxes = $live['boxes'];
+    $pre_boxes = $boxes;
     if ($index < 0) {
         $index = count($boxes);
         $old = null;
@@ -542,25 +543,49 @@ function pr_cutout_edit_apply_locked(int $ref, string $checksum, int $index, arr
     pr_unlink(pr_identify_cache_file($ref, $checksum, $index));
     pr_bag_forget_cutouts($ref);
     if ($old !== null) {
-        pr_cutout_edit_rekey_seeds($ref, $checksum, $old, $new);
+        pr_cutout_edit_rekey_seeds($ref, $checksum, $pre_boxes, $index, $new);
     }
     return ['ok' => true, 'error' => '', 'index' => $index];
 }
 
+/**
+ * Refs of the seeds that sit on cutout $index as the photo was BEFORE the edit: each seed binds against all
+ * the pre-edit boxes (best overlap wins, as everywhere else) and must land on $index, so a seed of a
+ * neighbouring cutout that overlaps the edited one is left alone.
+ *
+ * @param list<array{ref:int|string,bbox:string,region_index?:int|string}> $seeds product_bag_tag rows
+ * @param array<int,array<int,float|int>> $pre_boxes the stored boxes before the edit
+ * @return list<int>
+ */
+function pr_cutout_edit_seeds_on(array $seeds, string $checksum, array $pre_boxes, int $index): array
+{
+    $now = ['file_checksum' => $checksum, 'bboxes' => $pre_boxes];
+    $out = [];
+    foreach ($seeds as $seed) {
+        $bound = pr_bag_bind_row([
+            'region_index' => (int)($seed['region_index'] ?? 0),
+            'file_checksum' => $checksum,
+            'bbox' => (string)$seed['bbox'],
+        ], $now);
+        if ($bound === $index) {
+            $out[] = (int)$seed['ref'];
+        }
+    }
+    return $out;
+}
+
 /** R5: seeds that sat on the replaced box follow the new one. */
-function pr_cutout_edit_rekey_seeds(int $ref, string $checksum, array $old, array $new): void
+function pr_cutout_edit_rekey_seeds(int $ref, string $checksum, array $pre_boxes, int $index, array $new): void
 {
     if (!pr_bag_tables_exist()) {
         return;
     }
     $seeds = ps_query(
-        'SELECT ref, bbox FROM product_bag_tag WHERE resource = ? AND file_checksum = ?',
+        'SELECT ref, bbox, region_index FROM product_bag_tag WHERE resource = ? AND file_checksum = ?',
         ['i', $ref, 's', $checksum]
     );
-    foreach ($seeds as $seed) {
-        if (pr_cutout_edit_iou($old, (string)$seed['bbox']) >= PR_BAG_REBIND_IOU) {
-            ps_query('UPDATE product_bag_tag SET bbox = ? WHERE ref = ?', ['s', json_encode($new), 'i', (int)$seed['ref']]);
-        }
+    foreach (pr_cutout_edit_seeds_on($seeds, $checksum, $pre_boxes, $index) as $seed_ref) {
+        ps_query('UPDATE product_bag_tag SET bbox = ? WHERE ref = ?', ['s', json_encode($new), 'i', $seed_ref]);
     }
 }
 
@@ -581,13 +606,24 @@ function pr_regions_recompute(int $ref, ?string &$error): array
             return [];
         }
     }
-    $resource = get_resource_data($ref);
-    if ($resource !== false && pr_cutout_edits_load($ref, (string)$resource['file_checksum']) !== []) {
-        return pr_ensure_regions($ref, $error, true);
+    # The edits check and the wipe happen under the per-photo lock, so an edit saved meanwhile cannot be wiped
+    # (a save needs a current region row, which the wipe removes, and a commit overlays any edit it finds).
+    if (!pr_cutout_edit_lock($ref)) {
+        $error = 'region lock busy, nothing written';
+        return [];
     }
-    ps_query('DELETE FROM product_region WHERE resource = ?', ['i', $ref]);
-    pr_purge_masks($ref);
-    return pr_ensure_regions($ref, $error);
+    $has_edits = true;
+    try {
+        $resource = get_resource_data($ref);
+        $has_edits = $resource !== false && pr_cutout_edits_load($ref, (string)$resource['file_checksum']) !== [];
+        if (!$has_edits) {
+            ps_query('DELETE FROM product_region WHERE resource = ?', ['i', $ref]);
+            pr_purge_masks($ref);
+        }
+    } finally {
+        pr_cutout_edit_unlock($ref);
+    }
+    return pr_ensure_regions($ref, $error, $has_edits);
 }
 
 /** A short sentence for the person; the language file wins, the English default keeps selfchecks standalone. */

@@ -90,7 +90,8 @@ def _models_loaded(classes: list[str]):
                 _models["sam"] = SAM(_weight("sam2_t.pt", "SAM_WEIGHTS"))
             print("Lifestyle segmenter loaded.")
     except Exception as e:
-        _models.clear()
+        # Keep a SAM that /recut already loaded: only the lifestyle detector failed.
+        _models.pop("yolo", None)
         _unavailable = str(e)
         print(f"Segmenter unavailable: {e}")
         raise SegmenterUnavailable(_unavailable) from e
@@ -255,7 +256,7 @@ def _sam_prompt(image_path: str, prompt: dict, w: int, h: int) -> np.ndarray | N
 
 
 def recut(image_path: str, prompt) -> dict:
-    """Human-prompted single cutout: {bbox: [x1,y1,x2,y2] fractions, png: bytes}.
+    """Human-prompted single cutout: {bbox: [x1,y1,x2,y2] fractions, png: bytes, model: str}.
 
     Loads SAM only. Never runs _split_if_wide or _is_cartish: the human decides
     what the object is. The mask is kept exactly as SAM returns it.
@@ -275,7 +276,7 @@ def recut(image_path: str, prompt) -> dict:
             round(g["x2"] / width, 4),
             round(g["y2"] / height, 4),
         ]
-        return {"bbox": bbox, "png": _cutout_png(image, mask)}
+        return {"bbox": bbox, "png": _cutout_png(image, mask), "model": "sam2_t"}
 
 
 def segment_products(image_path: str, classes: str | None = None) -> list[dict]:

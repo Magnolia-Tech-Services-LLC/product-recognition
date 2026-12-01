@@ -128,6 +128,11 @@ if ($he_fake) {
             if (str_contains($q, 'information_schema.TABLES')) {
                 return 3;       # the three lazy bag tables exist (they are faked below)
             }
+            if (str_starts_with($q, 'SELECT MAX(ref) AS value FROM product_cutout_edit')) {
+                $refs = array_column(array_filter($GLOBALS['he']['edits'] ?? [], static fn(array $e): bool => (int)$e['resource'] === (int)$v[0]
+                    && (string)$e['file_checksum'] === $v[1] && (string)$e['bbox'] === $v[2] && (string)$e['prompt'] === $v[3]), 'ref');
+                return $refs === [] ? $default : max($refs);
+            }
             if (str_starts_with($q, 'SELECT file_checksum AS value FROM resource WHERE ref')) {
                 return $GLOBALS['he']['resources'][(int)$v[0]] ?? $default;
             }
@@ -192,11 +197,11 @@ if ($he_fake) {
                 $he['features'] = array_values(array_filter($he['features'] ?? [], static fn(array $f): bool => (int)$f['resource'] !== (int)$v[0]));
                 return [];
             }
-            if (str_starts_with($q, 'SELECT ref, bbox FROM product_bag_tag WHERE resource = ? AND file_checksum = ?')) {
+            if (str_starts_with($q, 'SELECT ref, bbox, region_index FROM product_bag_tag WHERE resource = ? AND file_checksum = ?')) {
                 $out = [];
                 foreach ($he['tags'] ?? [] as $t) {
                     if ((int)$t['resource'] === (int)$v[0] && (string)$t['file_checksum'] === (string)$v[1]) {
-                        $out[] = ['ref' => $t['ref'], 'bbox' => $t['bbox']];
+                        $out[] = ['ref' => $t['ref'], 'bbox' => $t['bbox'], 'region_index' => $t['region_index'] ?? 0];
                     }
                 }
                 return $out;
@@ -209,6 +214,52 @@ if ($he_fake) {
                 }
                 unset($t);
                 return [];
+            }
+            if (str_starts_with($q, 'INSERT INTO product_cutout_edit ')) {
+                $bad_only = str_contains($q, '?,?,?,?,?,1,?');
+                $ref_new = 1 + (int)max(array_merge([0], array_column($he['edits'], 'ref')));
+                $he['edits'][] = $bad_only
+                    ? ['ref' => $ref_new, 'resource' => $v[0], 'file_checksum' => $v[1], 'bbox' => $v[2], 'origin_bbox' => $v[3],
+                       'prompt' => null, 'model' => $v[4], 'mask_png' => null, 'bad' => 1, 'user' => $v[5]]
+                    : ['ref' => $ref_new, 'resource' => $v[0], 'file_checksum' => $v[1], 'bbox' => $v[2], 'origin_bbox' => $v[3],
+                       'prompt' => $v[4], 'model' => $v[5], 'mask_png' => $v[6], 'bad' => 0, 'user' => $v[7]];
+                return [];
+            }
+            if (str_starts_with($q, 'UPDATE product_cutout_edit SET bbox = ?, prompt = ?')) {
+                foreach ($he['edits'] as &$e) {
+                    if ((int)$e['ref'] === (int)$v[5]) {
+                        [$e['bbox'], $e['prompt'], $e['model'], $e['mask_png'], $e['user']] = [$v[0], $v[1], $v[2], $v[3], $v[4]];
+                    }
+                }
+                unset($e);
+                return [];
+            }
+            if (str_starts_with($q, 'UPDATE product_cutout_edit SET bad = ?')) {
+                foreach ($he['edits'] as &$e) {
+                    if ((int)$e['ref'] === (int)$v[2]) {
+                        [$e['bad'], $e['user']] = [(int)$v[0], $v[1]];
+                    }
+                }
+                unset($e);
+                return [];
+            }
+            if (str_starts_with($q, 'DELETE FROM product_cutout_edit WHERE ref = ?')) {
+                $he['edits'] = array_values(array_filter($he['edits'], static fn(array $e): bool => (int)$e['ref'] !== (int)$v[0]));
+                return [];
+            }
+            if (str_contains($q, 'FROM product_cutout_edit WHERE resource IN')) {
+                return array_values(array_filter($he['edits'], static fn(array $e): bool => in_array((int)$e['resource'], array_map('intval', $v), true)));
+            }
+            if (str_contains($q, 'FROM resource r LEFT JOIN product_region pr')) {
+                $out = [];
+                foreach ($v as $res) {
+                    if (isset($he['resources'][(int)$res])) {
+                        $g = $he['regions'][(int)$res] ?? null;
+                        $out[] = ['resource' => (int)$res, 'file_checksum' => $he['resources'][(int)$res],
+                                  'bbox' => $g['bbox'] ?? null, 'stamp' => $g['checksum'] ?? null];
+                    }
+                }
+                return $out;
             }
             throw new RuntimeException('human_edit selfcheck: unhandled SQL: ' . $q);
         }
@@ -291,7 +342,7 @@ pr_check('overlay: two edits near one cutout bind one to one; neither is lost',
          count($ov['human']) === 2 && in_array(HE_HUMAN, $ov['pngs'], true) && in_array('HUMAN-TWO', $ov['pngs'], true));
 $ov = pr_cutout_edit_overlay([$he_A, $he_B], ['AUTO-A', 'AUTO-B'], [$he_edit([0.0, 0.0, 0.5, 1.0], $he_A, HE_HUMAN)]);
 pr_check('overlay: an automatic cutout mostly inside a recut box is dropped (merged bag), the recut stays',
-         $ov['dropped'] === [] || in_array(HE_HUMAN, $ov['pngs'], true));
+         in_array(HE_HUMAN, $ov['pngs'], true) && in_array(0, $ov['human'], true));
 $ov = pr_cutout_edit_overlay([[0.1, 0.1, 0.9, 0.9]], ['AUTO-BIG'], [$he_edit([0.4, 0.4, 0.5, 0.5], null, HE_HUMAN)]);
 pr_check('overlay: a small added cutout inside a big automatic one does not swallow it; both are kept',
          $ov['dropped'] === [] && count($ov['boxes']) === 2 && $ov['pngs'][0] === 'AUTO-BIG' && $ov['pngs'][1] === HE_HUMAN);
@@ -345,6 +396,31 @@ for ($t = 0; $t < 400; $t++) {
     }
 }
 pr_check('overlay property: over 400 random automatic results every recut survives once with its own bytes' . ($he_prop_ok ? '' : " ($he_prop_why)"), $he_prop_ok);
+
+# Seeds follow a recut only when they bind (against the PRE-edit boxes) to the edited index.
+$he_ov_a = [0.10, 0.10, 0.60, 0.90];
+$he_ov_b = [0.101, 0.10, 0.60, 0.90];                # IoU with a >= 0.9: two overlapping cutouts
+pr_check('rekey: fixture is two overlapping cutouts (IoU >= ' . PR_BAG_REBIND_IOU . ')', pr_cutout_edit_iou($he_ov_a, $he_ov_b) >= PR_BAG_REBIND_IOU);
+$he_seeds = [['ref' => 31, 'bbox' => json_encode($he_ov_a), 'region_index' => 0], ['ref' => 32, 'bbox' => json_encode($he_ov_b), 'region_index' => 1]];
+pr_check('rekey: recut of cutout 0 takes only the seed bound to 0; the seed on overlapping cutout 1 is left (and the other way round)',
+         pr_cutout_edit_seeds_on($he_seeds, HE_CS, [$he_ov_a, $he_ov_b], 0) === [31]
+         && pr_cutout_edit_seeds_on($he_seeds, HE_CS, [$he_ov_a, $he_ov_b], 1) === [32]
+         && pr_cutout_edit_seeds_on($he_seeds, 'other', [$he_ov_a, $he_ov_b], 0) === [31]);
+# A photo shows the Fix/Add controls only when it has a current-stamp region row (a recut needs that row).
+pr_check('fix controls: no row and a stale stamp are not current; a current row of zero boxes is (add a missing cutout)',
+         !pr_region_row_is_current([], HE_CS)
+         && !pr_region_row_is_current([['bbox' => '[]', 'checksum' => HE_CS . ':cw3']], HE_CS)
+         && !pr_region_row_is_current([['bbox' => '', 'checksum' => pr_region_stamp('old')]], HE_CS)
+         && pr_region_row_is_current([['bbox' => '', 'checksum' => pr_region_stamp(HE_CS)]], HE_CS)
+         && pr_region_row_is_current([['bbox' => json_encode([$he_A]), 'checksum' => pr_region_stamp(HE_CS)]], HE_CS)
+         && !pr_region_row_is_current([['bbox' => '', 'checksum' => pr_region_stamp('')]], ''));
+$he_view_hook = $he_read('hooks/view.php');
+pr_check('fix controls: the hook gates the Fix and Add blocks on pr_region_row_is_current and scopes its script to the panel',
+         str_contains($he_view_hook, 'pr_region_row_is_current(') && str_contains($he_view_hook, 'class="RecordBox pr-panel"')
+         && !str_contains($he_view_hook, 'document.querySelector(\'img[data-pr-thumb')
+         && !str_contains($he_view_hook, "document.querySelector('.pr-fix-badge")
+         && !str_contains($he_view_hook, "document.querySelectorAll('.pr-bag-ui")
+         && !str_contains($he_view_hook, 'function rowEl'));
 
 # =================================================================================================
 # 2. Every automatic path against the fake database
@@ -678,6 +754,118 @@ if (!$he_fake) {
     $same = pr_bag_split_features([['mask_mtime' => 200] + $feature_row], [HE_REF => $now], static fn(array $r): ?int => 200);
     pr_check('stale seed: with the same mask_mtime the same row is current (the check is the mtime, nothing else)',
              array_keys($same['current']) === [HE_REF . ':0'] && $same['stale'] === []);
+
+    # --- rekey through the database path --------------------------------------------------------------
+    $he_ov_a = [0.10, 0.10, 0.60, 0.90];
+    $he_ov_b = [0.101, 0.10, 0.60, 0.90];
+    $he_reset();
+    $he = &$GLOBALS['he'];
+    $he['resources'][HE_REF] = HE_CS;
+    $he['regions'][HE_REF] = ['bbox' => json_encode([$he_ov_a, $he_ov_b]), 'checksum' => pr_region_stamp(HE_CS)];
+    $he['tags'] = [['ref' => 41, 'resource' => HE_REF, 'file_checksum' => HE_CS, 'bbox' => json_encode($he_ov_b), 'region_index' => 1]];
+    $res = pr_cutout_edit_apply_one(HE_REF, HE_CS, 0, [0.12, 0.12, 0.58, 0.88], 'X');
+    pr_check('rekey: apply_one on cutout 0 leaves the seed of the overlapping cutout 1 untouched (database path)',
+             $res['ok'] && $he_box_eq($GLOBALS['he']['tags'][0]['bbox'], $he_ov_b));
+
+    # --- save: rollback of a failed apply, bad marks, the bad map -------------------------------------
+    $he_reset();
+    $he = &$GLOBALS['he'];
+    $he['resources'][HE_REF] = HE_CS;
+    $he['regions'][HE_REF] = ['bbox' => json_encode([$he_A, $he_B]), 'checksum' => pr_region_stamp(HE_CS)];
+    $he_prompt = ['v' => 1, 'box' => $he_A, 'points' => []];
+    $he_blocked = pr_mask_dir();
+    $he_block = static function (bool $on) use ($he_blocked): void {
+        # A regular file where the mask directory should be (the real one set aside): the mask write fails, nothing else does.
+        error_reporting($on ? 0 : E_ALL);
+        if ($on) {
+            if (is_dir($he_blocked)) {
+                rename($he_blocked, $he_blocked . '.aside');
+            }
+            @mkdir(dirname($he_blocked), 0777, true);
+            file_put_contents($he_blocked, 'not a directory');
+        } else {
+            @unlink($he_blocked);
+            if (is_dir($he_blocked . '.aside')) {
+                rename($he_blocked . '.aside', $he_blocked);
+            }
+        }
+    };
+    $he_block(true);
+    $res = pr_cutout_edit_save(HE_REF, HE_CS, 0, $he_H, $he_prompt, 'PNG-ONE', 'm1', 3, $he_A);
+    pr_check('save: a failed apply of a NEW edit rolls the inserted row back and leaves the stored boxes alone',
+             !$res['ok'] && $res['error'] === 'write' && $GLOBALS['he']['edits'] === []
+             && pr_decode_bboxes($GLOBALS['he']['regions'][HE_REF]['bbox']) === [$he_A, $he_B]);
+    $he_block(false);
+    $res = pr_cutout_edit_save(HE_REF, HE_CS, 0, $he_H, $he_prompt, 'PNG-ONE', 'm1', 3, $he_A);
+    pr_check('save: success stores one edit row (new box, origin box, mask bytes, model) and applies it to cutout 0',
+             $res['ok'] && count($GLOBALS['he']['edits']) === 1 && $GLOBALS['he']['edits'][0]['mask_png'] === 'PNG-ONE'
+             && $he_box_eq($GLOBALS['he']['edits'][0]['bbox'], $he_H) && $he_box_eq($GLOBALS['he']['edits'][0]['origin_bbox'], $he_A)
+             && $GLOBALS['he']['edits'][0]['model'] === 'm1' && file_get_contents($he_mask(0)) === 'PNG-ONE'
+             && $he_box_eq(pr_decode_bboxes($GLOBALS['he']['regions'][HE_REF]['bbox'])[0], $he_H));
+    $he_H2 = [0.08, 0.13, 0.27, 0.87];
+    $he_block(true);
+    $res = pr_cutout_edit_save(HE_REF, HE_CS, 0, $he_H2, $he_prompt, 'PNG-TWO', 'm2', 4, $he_H);
+    pr_check('save: a failed apply of a RE-edit puts the previous edit row back exactly (box, mask, model, user)',
+             !$res['ok'] && count($GLOBALS['he']['edits']) === 1 && $GLOBALS['he']['edits'][0]['mask_png'] === 'PNG-ONE'
+             && $GLOBALS['he']['edits'][0]['model'] === 'm1' && (int)$GLOBALS['he']['edits'][0]['user'] === 3
+             && $he_box_eq($GLOBALS['he']['edits'][0]['bbox'], $he_H));
+    $he_block(false);
+    $res = pr_cutout_edit_save(HE_REF, HE_CS, 0, $he_H2, $he_prompt, 'PNG-TWO', 'm2', 4, $he_H);
+    pr_check('save: a second recut of the same cutout updates that row, it does not add another',
+             $res['ok'] && count($GLOBALS['he']['edits']) === 1 && $GLOBALS['he']['edits'][0]['mask_png'] === 'PNG-TWO');
+    pr_check('save: a seen box that no longer overlaps the cutout is refused as "changed"',
+             pr_cutout_edit_save(HE_REF, HE_CS, 1, $he_B, $he_prompt, 'P', 'm', 4, $he_A)['error'] === 'changed');
+    pr_check('bad map: empty while nothing is marked bad', pr_cutout_bad_map([HE_REF]) === []);
+    $res = pr_cutout_edit_set_bad(HE_REF, HE_CS, 1, true, 5, $he_B);
+    pr_check('set_bad: marking a cutout with no edit row creates a bad-only row; the bad map lists exactly that index',
+             $res['ok'] && $res['bad'] === true && count($GLOBALS['he']['edits']) === 2 && $GLOBALS['he']['edits'][1]['mask_png'] === null
+             && pr_cutout_bad_map([HE_REF]) === [HE_REF => [1]]);
+    $res = pr_cutout_edit_set_bad(HE_REF, HE_CS, 1, false, 5, $he_B);
+    pr_check('set_bad: unmarking a bad-only row deletes it; the bad map is empty again',
+             $res['ok'] && count($GLOBALS['he']['edits']) === 1 && pr_cutout_bad_map([HE_REF]) === []);
+    pr_cutout_edit_set_bad(HE_REF, HE_CS, 0, true, 5, $he_H2);
+    pr_check('set_bad: a recut cutout marked bad keeps its mask and shows on the bad map',
+             $GLOBALS['he']['edits'][0]['mask_png'] === 'PNG-TWO' && (int)$GLOBALS['he']['edits'][0]['bad'] === 1
+             && pr_cutout_bad_map([HE_REF]) === [HE_REF => [0]]);
+    pr_cutout_edit_set_bad(HE_REF, HE_CS, 0, false, 5, $he_H2);
+    pr_check('set_bad: unmarking a recut cutout keeps the edit row and its mask (only bad goes back to 0)',
+             count($GLOBALS['he']['edits']) === 1 && $GLOBALS['he']['edits'][0]['mask_png'] === 'PNG-TWO' && (int)$GLOBALS['he']['edits'][0]['bad'] === 0);
+    pr_check('set_bad: an index that does not exist is "changed"; a photo whose file changed is "changed"',
+             pr_cutout_edit_set_bad(HE_REF, HE_CS, 7, true, 5)['error'] === 'changed'
+             && pr_cutout_edit_set_bad(HE_REF, 'ffff0000', 0, true, 5)['error'] === 'changed');
+
+    # --- lock gaps ---------------------------------------------------------------------------------
+    $he_reset();
+    $he = &$GLOBALS['he'];
+    $he['resources'][HE_REF] = HE_CS;
+    file_put_contents(get_resource_path(HE_REF, true, 'pre'), "not an image\n");
+    $he['regions'][HE_REF] = ['bbox' => json_encode([$he_A]), 'checksum' => pr_region_stamp(HE_CS)];
+    $he['segment'] = ['regions' => [['bbox' => $he_B]]];
+    $he['lock_ok'] = false;
+    $got = pr_commit_regions(HE_REF, HE_CS, [$he_B], [], null, $lock_err);
+    pr_check('commit: on a lock timeout nothing is written; the stored boxes come back and $error says why',
+             count($got) === 1 && $he_box_eq($got[0], $he_A) && is_string($lock_err) && $lock_err !== '' && $GLOBALS['he']['log'] === []
+             && pr_decode_bboxes($GLOBALS['he']['regions'][HE_REF]['bbox']) === [$he_A]);
+    $lock_err = null;
+    pr_ensure_regions(HE_REF, $lock_err, true);
+    pr_check('commit: pr_ensure_regions hands the lock error to its caller (the backfill then skips the photo)',
+             is_string($lock_err) && $lock_err !== '' && $GLOBALS['he']['log'] === []);
+    $lock_err = null;
+    pr_regions_recompute(HE_REF, $lock_err);
+    pr_check('recompute: on a lock timeout it deletes nothing, purges nothing and reports an error',
+             is_string($lock_err) && $lock_err !== '' && isset($GLOBALS['he']['regions'][HE_REF]) && $GLOBALS['he']['log'] === []);
+    $GLOBALS['he']['lock_ok'] = true;
+    $lock_err = null;
+    $GLOBALS['he']['lock_calls'] = [];
+    pr_regions_recompute(HE_REF, $lock_err);
+    pr_check('recompute: with the lock and no edits it still wipes the row first, after taking the lock',
+             in_array(['DELETE product_region', [HE_REF]], $GLOBALS['he']['log'], true) && $GLOBALS['he']['lock_calls'] !== []);
+    $he_mask_a = pr_mask_file(HE_REF, HE_CS, 0);
+    pr_write_mask_bytes($he_mask_a, 'ONE');
+    pr_write_mask_bytes($he_mask_a, 'TWO');
+    pr_check('mask write: a unique temp name per write, no .tmp file left behind, last bytes win',
+             file_get_contents($he_mask_a) === 'TWO' && glob(dirname($he_mask_a) . '/*.tmp') === []
+             && !str_contains($he_fn($he_read('include/product_recognition_view.php'), 'pr_write_mask_bytes'), "\$dest . '.tmp'"));
 }
 
 # =================================================================================================
@@ -764,12 +952,15 @@ $he_view = $he_read('include/product_recognition_view.php');
 $he_edit_src = $he_read('include/product_recognition_cutout_edit.php');
 $he_recompute = $he_fn($he_edit_src, 'pr_regions_recompute');
 $he_cut = static fn(string $body, string $needle): int => ($p = strpos($body, $needle)) === false ? -1 : $p;
-pr_check('structural guard: pr_regions_recompute returns through pr_ensure_regions(force) BEFORE its DELETE and purge',
+pr_check('structural guard: pr_regions_recompute takes the lock, checks the edits, and only then deletes (no edits) or forces the recompute',
          $he_recompute !== ''
-         && $he_cut($he_recompute, 'pr_ensure_regions($ref, $error, true)') > $he_cut($he_recompute, 'pr_cutout_edits_load')
-         && $he_cut($he_recompute, 'DELETE FROM product_region') > $he_cut($he_recompute, 'pr_ensure_regions($ref, $error, true)')
+         && $he_cut($he_recompute, 'pr_cutout_edit_lock($ref)') >= 0
+         && $he_cut($he_recompute, 'pr_cutout_edits_load') > $he_cut($he_recompute, 'pr_cutout_edit_lock($ref)')
+         && $he_cut($he_recompute, 'if (!$has_edits)') > $he_cut($he_recompute, 'pr_cutout_edits_load')
+         && $he_cut($he_recompute, 'DELETE FROM product_region') > $he_cut($he_recompute, 'if (!$has_edits)')
          && $he_cut($he_recompute, 'pr_purge_masks') > $he_cut($he_recompute, 'DELETE FROM product_region')
-         && $he_cut($he_recompute, 'pr_cutout_edits_load') > 0);
+         && $he_cut($he_recompute, 'pr_cutout_edit_unlock($ref)') > $he_cut($he_recompute, 'pr_purge_masks')
+         && $he_cut($he_recompute, 'pr_ensure_regions($ref, $error, $has_edits)') > $he_cut($he_recompute, 'pr_cutout_edit_unlock($ref)'));
 pr_check('structural guard: pr_commit_regions_locked loads the edits and overlays them before its first write',
          ($body = $he_fn($he_view, 'pr_commit_regions_locked')) !== ''
          && $he_cut($body, 'pr_cutout_edits_load') > 0 && $he_cut($body, 'pr_cutout_edit_overlay') > $he_cut($body, 'pr_cutout_edits_load')
