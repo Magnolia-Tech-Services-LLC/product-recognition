@@ -70,7 +70,9 @@ if ($action !== '' && enforcePostRequest(false)) {
                 $bind_text = pr_product_field_is_flat() ? pr_reference_label($model_text) : $model_text;
                 $applied_node = pr_bind_catalog_model($bind_text, pr_leaf_models());
                 if ($applied_node !== null) {
-                    pr_close_open_suggestions_for_region($resource, (int)getval('region', 0), (int)$userref, $applied_node);
+                    $raw_sr = getval('sugg_region', '');
+                    $close_region = $raw_sr === '' ? null : (int)$raw_sr;
+                    pr_close_open_suggestions_for_region($resource, $close_region, (int)$userref, $applied_node);
                 }
             }
             $model_changed = $plan['add_model'] || $plan['replace_model'];
@@ -121,7 +123,9 @@ if ($action !== '' && enforcePostRequest(false)) {
             if (($pin_res === 'pinned' || $pin_res === 'kept' || $bag_saved) && ($pin_model !== '' || $pin_cw !== '')) {
                 pr_apply_catalog_pick($resource, $pin_model, $pin_cw, (int)$userref, pr_catalog_picker_rows(), '', $pin_region);
                 if ($pin_node !== null && $pin_node > 0) {
-                    pr_close_open_suggestions_for_region($resource, $pin_region, (int)$userref, (int)$pin_node);
+                    $raw_sr = getval('sugg_region', '');
+                    $close_region = $raw_sr === '' ? null : (int)$raw_sr;
+                    pr_close_open_suggestions_for_region($resource, $close_region, (int)$userref, (int)$pin_node);
                 }
             }
         }
@@ -515,6 +519,7 @@ if (isset($review_notices[$review_status]) && isset($lang[$review_notices[$revie
             <input type="hidden" name="min_confidence" value="<?php echo (int)$min_percent; ?>" />
             <input type="hidden" name="resource" value="<?php echo (int)$resource_ref; ?>" />
             <input type="hidden" name="region" value="<?php echo (int)$seed_region; ?>" />
+            <input type="hidden" name="sugg_region" value="<?php echo $row_region !== null ? (int)$row_region : ''; ?>" />
             <input type="hidden" name="model_text" value="<?php echo escape($top_model); ?>" />
             <?php if ($can_seed_here) { ?>
             <input type="hidden" name="file_checksum" value="<?php echo escape($res_checksum); ?>" />
