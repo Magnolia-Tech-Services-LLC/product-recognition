@@ -1780,7 +1780,7 @@ function pr_classify_regions(int $limit, bool $dry_run = false): array
 
     $stats = ['considered' => 0, 'regions' => 0, 'suggested' => 0, 'skipped_low_similarity' => 0,
               'no_candidates' => 0, 'skipped_rejected' => 0, 'unreadable' => 0, 'failed' => 0,
-              'stopped_early' => 0, 'resumed_from' => 0, 'last' => 0];
+              'stopped_early' => 0, 'resumed_from' => 0, 'last' => 0, 'skipped_bad' => 0];
     if ($limit <= 0) {
         return $stats;
     }
@@ -1802,6 +1802,8 @@ function pr_classify_regions(int $limit, bool $dry_run = false): array
         $candidates = ps_query($sql, array("i", 0, "i", $limit));
     }
     $stats['resumed_from'] = $stats['last'] = $resumed_from;
+    # Cutouts a person marked bad (#67) get no per-bag suggestion. One lookup for the whole page.
+    $bad_map = pr_cutout_bad_map(array_map(static fn(array $c): int => (int)$c['resource'], $candidates));
 
     $consecutive_failures = 0;
     $stop = false;
@@ -1826,6 +1828,10 @@ function pr_classify_regions(int $limit, bool $dry_run = false): array
 
         foreach (array_keys($boxes) as $i) {
             $i = (int)$i;
+            if (pr_bag_cutout_is_bad($bad_map[$resource] ?? [], $i)) {
+                $stats['skipped_bad']++;
+                continue;
+            }
             $seen = (int)ps_value(
                 "SELECT COUNT(*) AS value FROM product_suggestion
                   WHERE resource = ? AND region_index = ?
@@ -4154,6 +4160,7 @@ function pr_picker_preselect(string $model_name, string $colorway, array $catalo
 }
 
 include_once __DIR__ . '/product_recognition_view.php';
+include_once __DIR__ . '/product_recognition_cutout_edit.php';
 include_once __DIR__ . '/product_recognition_regions_backfill.php';
 include_once __DIR__ . '/product_recognition_colorway_report.php';
 include_once __DIR__ . '/product_recognition_colorway_color.php';

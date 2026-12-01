@@ -6,6 +6,8 @@ Used by POST /segment. Lazy-loads weights on first call.
 from __future__ import annotations
 
 import io
+import json
+import math
 import os
 import threading
 
@@ -21,6 +23,15 @@ _unavailable: str | None = None
 
 class SegmenterUnavailable(Exception):
     """YOLO-World extras missing or failed to import. Cached per process."""
+
+
+class EmptyMask(ValueError):
+    """The prompt produced no usable mask (empty, or under 0.1% of the image)."""
+
+
+# SAM-only load failure, kept apart from _unavailable: a missing CLIP breaks
+# /segment but must not take /recut down with it.
+_sam_unavailable: str | None = None
 
 
 def _class_list(raw: str | None = None) -> list[str]:
@@ -39,6 +50,26 @@ def _weight(name: str, env: str) -> str:
     )
 
 
+def _sam_loaded():
+    """Load SAM2 only (no YOLO-World, no CLIP). Caller holds _lock."""
+    global _sam_unavailable
+    os.environ.setdefault("YOLO_OFFLINE", "true")
+    os.environ.setdefault("YOLO_AUTOINSTALL", "false")
+    if _sam_unavailable is not None:
+        raise SegmenterUnavailable(_sam_unavailable)
+    if "sam" not in _models:
+        try:
+            sam_path = _weight("sam2_t.pt", "SAM_WEIGHTS")
+            from ultralytics import SAM
+
+            print("Loading SAM2-tiny for recut...")
+            _models["sam"] = SAM(sam_path)
+        except Exception as e:
+            _sam_unavailable = str(e)
+            print(f"SAM unavailable: {e}")
+            raise SegmenterUnavailable(_sam_unavailable) from e
+
+
 def _models_loaded(classes: list[str]):
     global _unavailable
     os.environ.setdefault("YOLO_OFFLINE", "true")
@@ -51,12 +82,12 @@ def _models_loaded(classes: list[str]):
         import clip
         if "yolo" not in _models:
             yolo_path = _weight("yolov8s-worldv2.pt", "YOLO_WEIGHTS")
-            sam_path = _weight("sam2_t.pt", "SAM_WEIGHTS")
             from ultralytics import SAM, YOLOWorld
 
             print("Loading YOLO-World + SAM2-tiny for lifestyle segmentation...")
             _models["yolo"] = YOLOWorld(yolo_path)
-            _models["sam"] = SAM(sam_path)
+            if "sam" not in _models:   # /recut may have loaded it already
+                _models["sam"] = SAM(_weight("sam2_t.pt", "SAM_WEIGHTS"))
             print("Lifestyle segmenter loaded.")
     except Exception as e:
         _models.clear()
@@ -66,17 +97,23 @@ def _models_loaded(classes: list[str]):
     _models["yolo"].set_classes(classes)
 
 
-def _sam_box(image_path: str, bb: list[float], w: int, h: int) -> np.ndarray | None:
-    r = _models["sam"].predict(image_path, bboxes=[list(map(float, bb))], verbose=False)[0]
+def _first_mask(r, w: int, h: int) -> np.ndarray | None:
+    """First SAM mask of a result as a bool (h, w) array, or None."""
     if r.masks is None or len(r.masks.data) == 0:
         return None
     mask = r.masks.data[0].cpu().numpy()
     if mask.shape[0] != h or mask.shape[1] != w:
-        mask = np.array(
+        return np.array(
             Image.fromarray((mask * 255).astype(np.uint8)).resize((w, h), Image.NEAREST)
         ) > 127
-    else:
-        mask = mask > 0.5
+    return mask > 0.5
+
+
+def _sam_box(image_path: str, bb: list[float], w: int, h: int) -> np.ndarray | None:
+    r = _models["sam"].predict(image_path, bboxes=[list(map(float, bb))], verbose=False)[0]
+    mask = _first_mask(r, w, h)
+    if mask is None:
+        return None
     if float(mask.mean()) < 0.01:
         return None
     return mask
@@ -133,6 +170,112 @@ def _cutout_png(image: Image.Image, mask: np.ndarray) -> bytes:
     buf = io.BytesIO()
     crop.save(buf, format="PNG")
     return buf.getvalue()
+
+
+_MIN_BOX = 0.01        # smallest box side, fraction of the image
+_MAX_POINTS = 32
+_MIN_MASK_AREA = 0.001  # recut rejects masks under 0.1% of the image
+
+
+def _frac(v, name: str) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f"{name} must be a number")
+    v = float(v)
+    if not math.isfinite(v) or v < 0.0 or v > 1.0:
+        raise ValueError(f"{name} must be within 0..1")
+    return v
+
+
+def parse_prompt(raw) -> dict:
+    """Validate a recut prompt (model-agnostic, v1). Coordinates are fractions 0..1.
+
+    {"v":1,"box":[x1,y1,x2,y2]|null,"points":[{"x":f,"y":f,"label":1|0},...]}
+    label 1 includes, 0 excludes. A box or at least one include point is required.
+    Returns {"box": [x1,y1,x2,y2]|None, "points": [(x, y, label), ...]}.
+    """
+    if isinstance(raw, (str, bytes, bytearray)):
+        try:
+            raw = json.loads(raw)
+        except ValueError as e:
+            raise ValueError("prompt is not valid JSON") from e
+    if not isinstance(raw, dict):
+        raise ValueError("prompt must be a JSON object")
+    v = raw.get("v")
+    if isinstance(v, bool) or not isinstance(v, int) or v != 1:
+        raise ValueError("unsupported prompt version")
+    box = raw.get("box")
+    if box is not None:
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            raise ValueError("box must be [x1,y1,x2,y2]")
+        box = [_frac(c, "box") for c in box]
+        if box[2] - box[0] < _MIN_BOX or box[3] - box[1] < _MIN_BOX:
+            raise ValueError("box is too small or inverted")
+    pts_in = raw.get("points", [])
+    if pts_in is None:
+        pts_in = []
+    if not isinstance(pts_in, (list, tuple)):
+        raise ValueError("points must be a list")
+    if len(pts_in) > _MAX_POINTS:
+        raise ValueError(f"at most {_MAX_POINTS} points")
+    points = []
+    for p in pts_in:
+        if not isinstance(p, dict):
+            raise ValueError("each point must be an object")
+        label = p.get("label")
+        if isinstance(label, bool) or label not in (0, 1) or not isinstance(label, int):
+            raise ValueError("point label must be 1 (include) or 0 (exclude)")
+        points.append((_frac(p.get("x"), "point x"), _frac(p.get("y"), "point y"), label))
+    if box is None and not any(p[2] == 1 for p in points):
+        raise ValueError("need a box or at least one include point")
+    return {"box": box, "points": points}
+
+
+def _sam_prompt(image_path: str, prompt: dict, w: int, h: int) -> np.ndarray | None:
+    """The only SAM-specific step of /recut: prompt dict -> bool (h, w) mask or None.
+
+    ultralytics 8.4.124 SAM2Predictor takes a box and points in ONE call: its
+    _prepare_prompts (ultralytics/models/sam/predict.py) turns the box into two
+    corner points labelled 2 and 3 and prepends them to the point list, so
+    `bboxes=` plus `points=`/`labels=` is a joint prompt. For one object the
+    points must be shaped (1, k, 2) and labels (1, k), pixels of the original
+    image, label 1 foreground / 0 background. The docs page
+    https://docs.ultralytics.com/models/sam-2/ documents box and points only
+    separately; the joint call rests on the installed source. A later SAM 3
+    switch replaces just this function.
+    """
+    kwargs = {}
+    if prompt["box"] is not None:
+        x1, y1, x2, y2 = prompt["box"]
+        kwargs["bboxes"] = [[x1 * w, y1 * h, x2 * w, y2 * h]]
+    if prompt["points"]:
+        kwargs["points"] = [[[x * w, y * h] for x, y, _ in prompt["points"]]]
+        kwargs["labels"] = [[int(lab) for _, _, lab in prompt["points"]]]
+    r = _models["sam"].predict(image_path, verbose=False, **kwargs)[0]
+    return _first_mask(r, w, h)
+
+
+def recut(image_path: str, prompt) -> dict:
+    """Human-prompted single cutout: {bbox: [x1,y1,x2,y2] fractions, png: bytes}.
+
+    Loads SAM only. Never runs _split_if_wide or _is_cartish: the human decides
+    what the object is. The mask is kept exactly as SAM returns it.
+    """
+    prompt = parse_prompt(prompt)
+    with _lock:
+        _sam_loaded()
+        image = Image.open(image_path).convert("RGB")
+        width, height = image.size
+        mask = _sam_prompt(image_path, prompt, width, height)
+        if mask is None or float(mask.mean()) < _MIN_MASK_AREA:
+            raise EmptyMask("no usable mask for this prompt")
+        g = _geom(mask)
+        bbox = [
+            round(g["x1"] / width, 4),
+            round(g["y1"] / height, 4),
+            round(g["x2"] / width, 4),
+            round(g["y2"] / height, 4),
+        ]
+        return {"bbox": bbox, "png": _cutout_png(image, mask)}
 
 
 def segment_products(image_path: str, classes: str | None = None) -> list[dict]:

@@ -574,17 +574,7 @@ switch ($mode) {
             exit(1);
         }
         $run = pr_regions_run($refs, function (int $ref, ?string &$error): array {
-            # Do not wipe the stored regions of a photo whose preview cannot be read: keep them for the next run.
-            $path = pr_preview_path($ref);
-            if ($path !== null) {
-                $error = pr_probe_file($path);
-                if ($error !== null) {
-                    return [];
-                }
-            }
-            ps_query('DELETE FROM product_region WHERE resource = ?', ['i', $ref]);
-            pr_purge_masks($ref);
-            return pr_ensure_regions($ref, $error);
+            return pr_regions_recompute($ref, $error);
         }, function (int $ref, ?array $boxes, ?string $error): void {
             if ($error !== null) {
                 printf("%d\tskipped\t%s\n", $ref, $error);
@@ -703,9 +693,9 @@ switch ($mode) {
             exit(1);
         }
         printf("Cutout features%s\n", $dry_run ? ' (would compute)' : '');
-        printf("  computed         %d\n  unusable         %d\n  failed           %d\n  given up (%d tries) %d\n  mask rewritten   %d\n  no mask yet      %d\n  rows kept, mask unseen %d\n  resources scanned %d\n  of which seed cutouts computed first %d\n",
+        printf("  computed         %d\n  unusable         %d\n  failed           %d\n  given up (%d tries) %d\n  mask rewritten   %d\n  no mask yet      %d\n  rows kept, mask unseen %d\n  bad cutouts skipped %d\n  resources scanned %d\n  of which seed cutouts computed first %d\n",
                $stats['computed'], $stats['unusable'], $stats['failed'], PR_BAG_MAX_ATTEMPTS, $stats['given_up'], $stats['stale'],
-               $stats['skipped_no_mask'], $stats['unverified'], $stats['scanned'], $stats['seed_computed']);
+               $stats['skipped_no_mask'], $stats['unverified'], $stats['skipped_bad'], $stats['scanned'], $stats['seed_computed']);
         if ($stats['service_down']) {
             fwrite(STDERR, "product_recognition: the service did not answer, or kept failing; stopped.\n");
             exit(1);

@@ -360,11 +360,12 @@ function pr_bag_feature_state(?array $row): string
  * @param array<int,string> $colorways colorway leaves
  * @param list<array<string,mixed>> $auto_written the photo's applied matches that the nightly pass wrote
  *        unattended (resource, region_index, file_checksum, bbox, name_node, colorway_node)
+ * @param list<int> $bad_regions indexes of the photo's cutouts a person marked bad (pr_cutout_bad_map()[resource])
  * @return array{reason:string,region:?int} reason is '' when usable, else node_gone, resource_gone, file_changed,
- *         no_cutout_overlaps, auto_written, features_pending, features_failed or cutout_unusable
+ *         no_cutout_overlaps, bad_cutout, auto_written, features_pending, features_failed or cutout_unusable
  */
 function pr_bag_seed_reason(array $tag, ?array $now, ?array $feature, array $products, array $colorways,
-                            array $auto_written = []): array
+                            array $auto_written = [], array $bad_regions = []): array
 {
     $out = static fn(string $reason, ?int $region = null): array => ['reason' => $reason, 'region' => $region];
     if (!isset($products[(int)$tag['name_node']]) || !isset($colorways[(int)$tag['colorway_node']])) {
@@ -379,6 +380,9 @@ function pr_bag_seed_reason(array $tag, ?array $now, ?array $feature, array $pro
     $region = pr_bag_bind_row($tag, $now);
     if ($region === null) {
         return $out('no_cutout_overlaps');
+    }
+    if (pr_bag_cutout_is_bad($bad_regions, $region)) {
+        return $out('bad_cutout', $region);      # a person marked this cutout bad (#67): it seeds nothing
     }
     if (pr_bag_seed_from_auto($tag, $region, $now, $auto_written)) {
         return $out('auto_written', $region);
@@ -417,6 +421,51 @@ function pr_bag_seed_from_auto(array $tag, int $region, array $now, array $auto_
     return false;
 }
 
+/**
+ * Whether a cutout index is on a photo's bad list.
+ *
+ * @param list<int> $bad_regions
+ */
+function pr_bag_cutout_is_bad(array $bad_regions, int $region): bool
+{
+    return in_array($region, $bad_regions, true);
+}
+
+/**
+ * Drop the cutouts a person marked bad from a list of rows that carry 'resource' and 'region_index'
+ * (feature rows, competitors, queries). Order is kept, keys are reset.
+ *
+ * @param list<array<string,mixed>> $rows
+ * @param array<int,list<int>> $bad_map resource => bad cutout indexes (pr_cutout_bad_map())
+ * @return list<array<string,mixed>>
+ */
+function pr_bag_without_bad(array $rows, array $bad_map): array
+{
+    if ($bad_map === []) {
+        return array_values($rows);
+    }
+    return array_values(array_filter($rows, static fn(array $r): bool =>
+        !pr_bag_cutout_is_bad($bad_map[(int)$r['resource']] ?? [], (int)$r['region_index'])));
+}
+
+/**
+ * Refs of the stored feature rows that belong to a bad cutout of this photo: the feature pass deletes them.
+ *
+ * @param list<array<string,mixed>> $stored product_cutout_feature rows of one resource (ref, region_index)
+ * @param list<int> $bad_regions
+ * @return list<int>
+ */
+function pr_bag_bad_feature_refs(array $stored, array $bad_regions): array
+{
+    $refs = [];
+    foreach ($stored as $f) {
+        if (pr_bag_cutout_is_bad($bad_regions, (int)$f['region_index'])) {
+            $refs[] = (int)$f['ref'];
+        }
+    }
+    return $refs;
+}
+
 /** Whether Accept may still stand on a seed with this reason: usable, or only waiting for its features. */
 function pr_bag_seed_reason_acceptable(string $reason): bool
 {
@@ -427,7 +476,7 @@ function pr_bag_seed_reason_acceptable(string $reason): bool
  * The one check before any match is opened or written, on facts read just now (never on what the
  * nightly run read at its start). The caller gathers the facts; this decides.
  *
- *  - 'gone':    the match no longer describes anything true: its cutout is not on the photo, its seed
+ *  - 'gone':    the match no longer describes anything true: its cutout is not on the photo or is marked bad, its seed
  *               is gone or was re-answered, the cutout has an answer of its own, the colorway was
  *               rejected for it, another match for the cutout was already accepted, or the seed is no
  *               longer one the matcher would use (pr_bag_seed_reason). Close it.
@@ -442,11 +491,14 @@ function pr_bag_seed_reason_acceptable(string $reason): bool
  */
 function pr_bag_pre_write_verdict(?int $bound, array $match, ?array $seed, bool $own_seed, bool $rejected,
                                   bool $answered, bool $seed_usable, ?array $photo, bool $name_ok, bool $colorway_ok,
-                                  bool $cutout_verified = true, bool $seed_mask_ok = true): array
+                                  bool $cutout_verified = true, bool $seed_mask_ok = true, bool $cutout_bad = false): array
 {
     $out = static fn(string $status, string $reason, ?array $plan = null): array => ['status' => $status, 'reason' => $reason, 'plan' => $plan];
     if ($bound === null) {
         return $out('gone', 'cutout');
+    }
+    if ($cutout_bad) {
+        return $out('gone', 'bad_cutout');      # a person marked the cutout bad (#67): nothing is written onto it
     }
     if ($seed === null) {
         return $out('gone', 'seed_gone');

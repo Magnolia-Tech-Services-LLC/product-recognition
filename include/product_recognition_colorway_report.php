@@ -1175,7 +1175,11 @@ function pr_colorway_crop_report(int $limit, int $k, int $wide, callable $on_row
         $data = get_resource_data($resource);
         $checksum = $data === false ? '' : (string)$data['file_checksum'];
         $masks = [];
+        $bad = pr_cutout_bad_map([$resource])[$resource] ?? [];
         foreach (pr_cached_regions($resource) as $i => $_bbox) {
+            if (pr_bag_cutout_is_bad($bad, (int)$i)) {
+                continue;      # a bad cutout's mask is not a colorway source (#67)
+            }
             $mask = pr_mask_file($resource, $checksum, $i);
             if (is_file($mask)) {
                 $masks[] = $mask;

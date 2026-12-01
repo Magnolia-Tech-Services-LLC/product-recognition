@@ -583,6 +583,20 @@ function pr_bag_drop_stale_features(array $stale): int
 }
 
 /**
+ * Delete the feature rows of cutouts a person marked bad (#67). Refs come from pr_bag_bad_feature_refs(),
+ * never from a mask check.
+ *
+ * @param list<int> $refs
+ */
+function pr_bag_drop_bad_features(array $refs): int
+{
+    foreach (array_chunk($refs, 500) as $chunk) {
+        ps_query('DELETE FROM product_cutout_feature WHERE ref IN (' . pr_bag_marks($chunk) . ')', pr_bag_int_params($chunk));
+    }
+    return count($refs);
+}
+
+/**
  * A re-cut or a replaced file makes the stored features and any open suggestion for the photo
  * stale. Called from pr_commit_regions. Seeds stay: they re-bind by checksum and overlap.
  */
@@ -692,7 +706,7 @@ function pr_bag_probe_service(): bool
 function pr_bag_backfill_features(int $limit, bool $dry_run = false): array
 {
     $stats = ['computed' => 0, 'unusable' => 0, 'failed' => 0, 'skipped_no_mask' => 0, 'unverified' => 0, 'given_up' => 0, 'stale' => 0, 'service_down' => false,
-              'scanned' => 0, 'last' => 0, 'seed_computed' => 0];
+              'scanned' => 0, 'last' => 0, 'seed_computed' => 0, 'skipped_bad' => 0];
     pr_bag_arm_exceptions();
     if (!$dry_run) {
         pr_bag_prepare_tables();
@@ -753,6 +767,8 @@ function pr_bag_backfill_features(int $limit, bool $dry_run = false): array
             ) as $f) {
                 $stored_by_resource[(int)$f['resource']][] = $f;
             }
+            $bad_map = pr_cutout_bad_map($page_resources);      # once per page: bad cutouts get no features (#67)
+            pr_bag_arm_exceptions();
             foreach ($rows as $row) {
                 pr_bag_arm_exceptions();
                 $resource = (int)$row['resource'];
@@ -777,7 +793,18 @@ function pr_bag_backfill_features(int $limit, bool $dry_run = false): array
                 if (!$dry_run) {
                     pr_bag_drop_stale_features($split['stale']);
                 }
+                $bad = $bad_map[$resource] ?? [];
+                if ($bad !== [] && !$dry_run) {
+                    $bad_refs = pr_bag_bad_feature_refs($stored, $bad);
+                    if ($bad_refs !== []) {
+                        pr_bag_drop_bad_features($bad_refs);      # a bad cutout keeps no row, so it cannot seed or compete
+                    }
+                }
                 foreach ($boxes as $index => $bbox) {
+                    if (pr_bag_cutout_is_bad($bad, (int)$index)) {
+                        $stats['skipped_bad']++;
+                        continue;
+                    }
                     $mine = $current[$resource . ':' . $index] ?? null;
                     $state = pr_bag_feature_state($mine);
                     if ($state === 'done') {
@@ -1069,6 +1096,9 @@ function pr_bag_save_tag(int $resource, int $region, string $model_text, string 
     if ($current === null || !isset($current['bboxes'][$region])) {
         return 'need_cutout';
     }
+    if (pr_bag_cutout_is_bad(pr_cutout_bad_map([$resource])[$resource] ?? [], $region)) {
+        return 'bad_cutout';      # a person marked this cutout bad (#67): it cannot be a seed
+    }
     $mask = pr_mask_file($resource, $current['file_checksum'], $region);
     if (pr_bag_mask_stat($mask) === null) {
         return 'need_cutout';      # the mask is not written yet (or is gone)
@@ -1111,6 +1141,7 @@ function pr_bag_load_seeds(?array $cfg = null): array
     $products = pr_leaf_models();
     $colorways = pr_field_leaves((int)($GLOBALS['product_recognition_colorway_field'] ?? 0));
     $auto = pr_bag_auto_written($resources);
+    $bad_map = pr_cutout_bad_map($resources);
     $usable = [];
     $ignored = [];
     $bound = [];
@@ -1121,7 +1152,7 @@ function pr_bag_load_seeds(?array $cfg = null): array
         $bound_at = $now === null || (string)$tag['file_checksum'] !== $now['file_checksum'] ? null : pr_bag_bind_row($tag, $now);
         $feature_key = $bound_at === null ? null : $resource . ':' . $bound_at;
         $seen = pr_bag_seed_reason($tag, $now, $feature_key === null ? null : ($features[$feature_key] ?? null), $products, $colorways,
-                                   $auto[$resource] ?? []);
+                                   $auto[$resource] ?? [], $bad_map[$resource] ?? []);
         $reason = $seen['reason'];
         $region = $seen['region'];
         if ($reason !== '') {
@@ -1158,7 +1189,7 @@ function pr_bag_seed_reason_now(array $tag): string
         $feature = pr_bag_current_features($rows, [$resource => $now], 'pr_bag_mask_mtime')[$resource . ':' . $region] ?? null;
     }
     return pr_bag_seed_reason($tag, $now, $feature, pr_leaf_models(), pr_field_leaves((int)($GLOBALS['product_recognition_colorway_field'] ?? 0)),
-                              pr_bag_auto_written([$resource])[$resource] ?? [])['reason'];
+                              pr_bag_auto_written([$resource])[$resource] ?? [], pr_cutout_bad_map([$resource])[$resource] ?? [])['reason'];
 }
 
 /**
@@ -1209,6 +1240,7 @@ function pr_bag_import_tags(array $rows, bool $dry_run = false, bool $metadata_s
     $current = pr_bag_current_cutouts(array_values(array_filter(array_map(
         static fn($r): int => pr_bag_import_row_is_object($r) ? (int)($r['resource'] ?? 0) : 0, $rows
     ))));
+    $bad_map = pr_cutout_bad_map(array_keys($current));
     foreach ($rows as $at => $row) {
         if (!pr_bag_import_row_is_object($row)) {
             $stats['rejected'][] = ['row' => (int)$at, 'resource' => 0, 'reason' => 'not_object'];
@@ -1227,6 +1259,10 @@ function pr_bag_import_tags(array $rows, bool $dry_run = false, bool $metadata_s
         $check = pr_bag_import_check($row, $current[$resource] ?? null, $name_node, $colorway_node, $metadata_seed);
         if (!$check['ok']) {
             $stats['rejected'][] = ['row' => (int)$at, 'resource' => $resource, 'reason' => $check['reason']];
+            continue;
+        }
+        if (pr_bag_cutout_is_bad($bad_map[$resource] ?? [], (int)$row['region_index'])) {
+            $stats['rejected'][] = ['row' => (int)$at, 'resource' => $resource, 'reason' => 'bad_cutout'];      # marked bad (#67)
             continue;
         }
         # Same test as Save as seed: a plain crop (no alpha) is no bag, and a header that cannot be read is not proof either way.
@@ -1299,8 +1335,12 @@ function pr_bag_load_competitors(array $seed_resources, array $cfg, array $seeds
         $states = pr_bag_load_photo_states($ids);
         $shoots = pr_bag_load_shoots($ids, $cfg);
         $current = pr_bag_current_features($rows, pr_bag_current_cutouts($ids), 'pr_bag_mask_mtime');
+        $bad_map = pr_cutout_bad_map($ids);      # defence in depth: a bad cutout never competes, whatever rows exist
         foreach ($rows as $row) {
             $resource = (int)$row['resource'];
+            if (pr_bag_cutout_is_bad($bad_map[$resource] ?? [], (int)$row['region_index'])) {
+                continue;
+            }
             $key = pr_bag_competitor_key($states[$resource]);
             if ($key === null || isset($seed_resources[$resource]) || !isset($current[$resource . ':0'])) {
                 continue;
@@ -1326,7 +1366,7 @@ function pr_bag_drop_stale_pass(?int &$unverified = null): int
     $after = 0;
     $dropped = 0;
     $unverified = 0;
-    while (($cuts = pr_bag_load_cutout_page($after, 500)) !== []) {
+    while (($cuts = pr_bag_load_cutout_page($after, 500, false)) !== []) {
         $after = (int)$cuts[count($cuts) - 1]['feature_ref'];
         $split = pr_bag_split_features($cuts, pr_bag_current_cutouts(array_map(static fn(array $c): int => (int)$c['resource'], $cuts)), 'pr_bag_mask_mtime');
         $dropped += pr_bag_drop_stale_features($split['stale']);
@@ -1338,11 +1378,12 @@ function pr_bag_drop_stale_pass(?int &$unverified = null): int
 /**
  * One page of cutouts with usable features for the file as it is now. The caller drops the ones
  * that are no longer on the photo, that are seeds themselves (a person already answered) and
- * whose match was applied.
+ * whose match was applied. Cutouts marked bad are left out (skip_bad); $last_ref is the last feature ref
+ * of the page before that filter, for the caller's cursor.
  */
-function pr_bag_load_cutout_page(int $after_ref, int $size): array
+function pr_bag_load_cutout_page(int $after_ref, int $size, bool $skip_bad = true, ?int &$last_ref = null): array
 {
-    return ps_query(
+    $rows = ps_query(
         "SELECT f.ref AS feature_ref, f.resource, f.region_index, f.file_checksum, f.bbox, f.mask_mtime
            FROM product_cutout_feature f
            JOIN resource r ON r.ref = f.resource AND r.file_checksum = f.file_checksum AND " . pr_bag_live_sql('r') . "
@@ -1350,6 +1391,12 @@ function pr_bag_load_cutout_page(int $after_ref, int $size): array
           ORDER BY f.ref LIMIT ?",
         ['i', $after_ref, 'i', $size]
     );
+    $last_ref = $rows === [] ? null : (int)$rows[count($rows) - 1]['feature_ref'];      # the cursor, bad rows included
+    if (!$skip_bad || $rows === []) {
+        return $rows;
+    }
+    # Bad cutouts (#67) are not queries. One bad-map call for the page.
+    return pr_bag_without_bad($rows, pr_cutout_bad_map(array_map(static fn(array $r): int => (int)$r['resource'], $rows)));
 }
 
 /**
@@ -1528,11 +1575,14 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
     $after = 0;
     while (true) {
         pr_bag_arm_exceptions();
-        $cuts = pr_bag_load_cutout_page($after, $page);
-        if ($cuts === []) {
+        $cuts = pr_bag_load_cutout_page($after, $page, true, $last_ref);
+        if ($last_ref === null) {
             break;
         }
-        $after = (int)$cuts[count($cuts) - 1]['feature_ref'];
+        $after = $last_ref;
+        if ($cuts === []) {
+            continue;      # a page of bad cutouts only
+        }
         # A feature row can outlive its cutout (regions cut under an older stamp, say). A match for
         # it could never bind, so it would be opened and superseded again every night.
         $split = pr_bag_split_features($cuts, pr_bag_current_cutouts(array_map(static fn(array $c): int => (int)$c['resource'], $cuts)), 'pr_bag_mask_mtime');
@@ -1789,6 +1839,7 @@ function pr_bag_pre_write(array $m, bool $locking = false): array
     $rejected = false;
     $answered = false;
     $verified = false;
+    $cutout_bad = $bound !== null && pr_bag_cutout_is_bad(pr_cutout_bad_map([$resource])[$resource] ?? [], $bound);
     if ($bound !== null) {
         $feature_rows = ps_query('SELECT ref, resource, region_index, file_checksum, bbox, mask_mtime, status, attempts FROM product_cutout_feature WHERE resource = ?',
                                  ['i', $resource]);
@@ -1809,7 +1860,7 @@ function pr_bag_pre_write(array $m, bool $locking = false): array
     $verdict = pr_bag_pre_write_verdict(
         $bound, ['name_node' => $name_node, 'colorway_node' => (int)$m['colorway_node']], $seed, $own_seed, $rejected, $answered, $seed_usable, $photo,
         $name_node === null || pr_is_leaf_model($name_node), pr_bag_colorway_valid((int)$m['colorway_node']), $verified,
-        $seed === null || pr_bag_seed_mask_readable($seed)
+        $seed === null || pr_bag_seed_mask_readable($seed), $cutout_bad
     );
     return $verdict + ['photo' => $photo, 'seed' => $seed];
 }

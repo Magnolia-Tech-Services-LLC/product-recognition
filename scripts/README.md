@@ -26,6 +26,13 @@ and stores each region's bbox plus the returned PNG cutout. Ultralytics and CLIP
 imported on first `/segment`; `/identify` still starts without them. A missing CLIP
 package returns 503 and is not retried in-process (no git AutoUpdate on every request).
 
+`POST /recut` (multipart `image` + form `prompt`) cuts one object from a human prompt:
+`{"v":1,"box":[x1,y1,x2,y2]|null,"points":[{"x":f,"y":f,"label":1|0}]}`, fractions 0..1
+(label 1 include, 0 exclude; a box or one include point is required). It loads SAM2 only
+(no YOLO-World or CLIP), never splits or cart-filters, and returns
+`{bbox, png_base64, model}`. 422 for a bad prompt or an empty mask, 503 when SAM is
+unavailable. Tests: `python3 scripts/test_recut.py`.
+
 ```yaml
   product-recognition:
     build: ./product-recognition/service     # or a prebuilt image

@@ -697,5 +697,52 @@ def segment(image: UploadFile = File(...), classes: str = Form(default="")):
     })
 
 
+@app.post("/recut", dependencies=[Depends(require_api_key)])
+def recut_endpoint(image: UploadFile = File(...), prompt: str = Form(...)):
+    """Human-prompted cutout: SAM2 only. `prompt` is a JSON string, see
+    segment_products.parse_prompt. Returns {bbox, png_base64, model}."""
+    try:
+        from segment_products import SegmenterUnavailable, parse_prompt, recut
+    except ImportError as e:
+        print(f"Segmenter unavailable: {e}")
+        raise HTTPException(status_code=503, detail="Segmenter unavailable") from e
+    try:
+        parse_prompt(prompt)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    contents = image.file.read()
+    suffix = os.path.splitext(image.filename or "image.jpg")[1] or ".jpg"
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            tmp.write(contents)
+            tmp_path = tmp.name
+        with _torch_lock:
+            result = recut(tmp_path, prompt)
+    except HTTPException:
+        raise
+    except SegmenterUnavailable as e:
+        print(f"Segmenter unavailable: {e}")
+        raise HTTPException(status_code=503, detail="Segmenter unavailable") from e
+    except ValueError as e:   # prompt rejected or empty mask: the caller can fix it
+        raise HTTPException(status_code=422, detail=str(e))
+    except Exception as e:
+        print(f"Recut error: {e}")
+        raise HTTPException(status_code=500, detail="Recut error")
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+    return JSONResponse(content={
+        "bbox": result["bbox"],
+        "png_base64": base64.b64encode(result["png"]).decode("ascii"),
+        "model": "sam2_t",
+    })
+
+
 if __name__ == "__main__":
     uvicorn.run(app, host=args.host, port=args.port, log_level="debug")

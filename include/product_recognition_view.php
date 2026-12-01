@@ -8,6 +8,8 @@
 /** Consecutive photos whose file cannot be read before a --regions run gives up (#39). */
 const PR_REGIONS_MAX_READ_ERRORS = 20;
 
+include_once __DIR__ . '/product_recognition_cutout_edit.php';
+
 /**
  * Run a file read with PHP warnings swallowed. `@` is not enough: ResourceSpace's errorhandler() ignores
  * error_reporting and exits the process on any warning (#39), so the read gets its own handler.
@@ -1129,8 +1131,39 @@ function pr_cached_regions(int $ref): array
  * @param list<array{0:float,1:float,2:float,3:float}> $boxes
  * @param list<string> $pngs
  */
-function pr_commit_regions(int $ref, string $checksum, array $boxes, array $pngs, ?string $path): void
+function pr_commit_regions(int $ref, string $checksum, array $boxes, array $pngs, ?string $path): array
 {
+    # Serialised per photo against a web recut (pr_cutout_edit_apply_one). On a lock timeout the commit
+    # still runs: skipping it would leave the photo uncommitted for callers that expect a write.
+    $locked = pr_cutout_edit_lock($ref);
+    if (!$locked) {
+        logScript("product_recognition: region lock busy for resource $ref; committing without it");
+    }
+    try {
+        pr_commit_regions_locked($ref, $checksum, $boxes, $pngs, $path);
+        return array_values($boxes);
+    } finally {
+        if ($locked) {
+            pr_cutout_edit_unlock($ref);
+        }
+    }
+}
+
+/**
+ * pr_commit_regions' body, run under the per-photo lock. Human edits are laid over the automatic
+ * result first (read only); $boxes comes back as the boxes actually stored.
+ *
+ */
+function pr_commit_regions_locked(int $ref, string $checksum, array &$boxes, array $pngs, ?string $path): void
+{
+    $human = [];
+    $edits = pr_cutout_edits_load($ref, $checksum);
+    if ($edits !== []) {
+        $overlay = pr_cutout_edit_overlay($boxes, $pngs, $edits);
+        $boxes = $overlay['boxes'];
+        $pngs = $overlay['pngs'];
+        $human = $overlay['human'];
+    }
     # A re-cut (or a replaced file) makes the photo's cutout features and open bag matches stale.
     pr_bag_forget_cutouts($ref);
     $stored = $boxes === [] ? '' : json_encode($boxes);
@@ -1175,6 +1208,10 @@ function pr_commit_regions(int $ref, string $checksum, array $boxes, array $pngs
         $ok = false;
         if (isset($pngs[$i]) && $pngs[$i] !== '') {
             $ok = pr_write_mask_bytes($mask, $pngs[$i]);
+            if ($ok && in_array($i, $human, true)) {
+                # "-" keeps --regions-recut-studio from re-trimming a human mask.
+                pr_mark_studio_trim($mask, '-');
+            }
         } elseif ($path !== null) {
             $ok = pr_write_product_mask($path, $bbox, $mask);
         }
@@ -1197,7 +1234,7 @@ function pr_commit_regions(int $ref, string $checksum, array $boxes, array $pngs
  *
  * @return list<array{0:float,1:float,2:float,3:float}>
  */
-function pr_ensure_regions(int $ref, ?string &$read_error = null): array
+function pr_ensure_regions(int $ref, ?string &$read_error = null, bool $force = false): array
 {
     $read_error = null;
     $resource = get_resource_data($ref);
@@ -1206,7 +1243,7 @@ function pr_ensure_regions(int $ref, ?string &$read_error = null): array
     }
     $checksum = (string)$resource['file_checksum'];
     $row = ps_query('SELECT bbox, checksum FROM product_region WHERE resource = ?', ['i', $ref]);
-    if ($row !== [] && (string)$row[0]['checksum'] === pr_region_stamp($checksum)) {
+    if (!$force && $row !== [] && (string)$row[0]['checksum'] === pr_region_stamp($checksum)) {
         $boxes = pr_decode_bboxes($row[0]['bbox']);
         if ($boxes === []) {
             return [];
@@ -1260,8 +1297,7 @@ function pr_ensure_regions(int $ref, ?string &$read_error = null): array
             $pngs[] = $png;
         }
     }
-    pr_commit_regions($ref, $checksum, $boxes, $pngs, $path);
-    return $boxes;
+    return pr_commit_regions($ref, $checksum, $boxes, $pngs, $path);
 }
 
 function pr_ensure_region(int $ref): ?array
