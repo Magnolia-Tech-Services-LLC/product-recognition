@@ -14,26 +14,59 @@
 
 const PR_SHEET_ID = '1tqzCrB3sQ-bhSdnggF9nrvLv6V3N0uWfhli7jRQFv3M';
 const PR_SHEET_MIN_SELLABLE = 200;
+const PR_SHEET_SA_JSON_ENV = 'PR_GOOGLE_SA_JSON';
 
-function pr_sheet_credential_path(): string
+/**
+ * Parse a Google service-account JSON string in memory. Never writes to disk and
+ * never includes any part of the input in its error messages.
+ *
+ * @return array{error:?string,cred:?array{type:string,client_email:string,private_key:string,token_uri:string}}
+ */
+function pr_sheet_parse_credential(?string $raw): array
 {
-    $configured = trim((string)($GLOBALS['product_recognition_sheet_credentials'] ?? ''));
-    $env = getenv('PRODUCT_RECOGNITION_SHEET_JSON');
-    $paths = [];
-    if ($configured !== '') {
-        $paths[] = $configured;
+    if ($raw === null || trim($raw) === '') {
+        return ['error' => 'no sheet credential', 'cred' => null];
     }
-    if (is_string($env) && $env !== '') {
-        $paths[] = $env;
+    $cred = json_decode(trim($raw), true);
+    if (!is_array($cred)) {
+        return ['error' => 'sheet credential is not valid JSON', 'cred' => null];
     }
-    # Not under the web root. persist/ and filestore/ are mounted there.
-    $paths[] = '/opt/rs-defaults/google-sheets.json';
-    foreach ($paths as $path) {
-        if (is_file($path) && is_readable($path)) {
-            return $path;
-        }
+    if (isset($cred['type']) && $cred['type'] !== 'service_account') {
+        return ['error' => 'sheet credential is not a service account', 'cred' => null];
     }
-    return '';
+    $email = isset($cred['client_email']) && is_string($cred['client_email'])
+        ? trim($cred['client_email'])
+        : '';
+    $key = isset($cred['private_key']) && is_string($cred['private_key'])
+        ? trim($cred['private_key'])
+        : '';
+    if ($email === '' || $key === '' || str_starts_with(strtolower($key), 'file://')) {
+        return ['error' => 'sheet credential is not a service account', 'cred' => null];
+    }
+    $token_uri = isset($cred['token_uri']) && is_string($cred['token_uri']) && trim($cred['token_uri']) !== ''
+        ? trim($cred['token_uri'])
+        : 'https://oauth2.googleapis.com/token';
+    return [
+        'error' => null,
+        'cred' => [
+            'type' => 'service_account',
+            'client_email' => $email,
+            'private_key' => $key,
+            'token_uri' => $token_uri,
+        ],
+    ];
+}
+
+/**
+ * Load the Google service-account JSON from the container environment in memory.
+ *
+ * @return array{error:?string,cred:?array{type:string,client_email:string,private_key:string,token_uri:string}}
+ */
+function pr_sheet_credential_from_env(?string $env_name = null): array
+{
+    $var = $env_name ?? PR_SHEET_SA_JSON_ENV;
+    $raw = getenv($var);
+    return pr_sheet_parse_credential(is_string($raw) ? $raw : null);
 }
 
 /**
@@ -373,20 +406,11 @@ function pr_sheet_stored_identities(bool $reset = false): array
  */
 function pr_fetch_master_sheet(): array
 {
-    $empty = ['error' => 'no sheet credential', 'rows' => [], 'sellable' => 0, 'smu' => 0, 'hash' => ''];
-    $path = pr_sheet_credential_path();
-    if ($path === '') {
-        return $empty;
+    $loaded = pr_sheet_credential_from_env();
+    if ($loaded['error'] !== null) {
+        return ['error' => $loaded['error'], 'rows' => [], 'sellable' => 0, 'smu' => 0, 'hash' => ''];
     }
-    $raw = file_get_contents($path);
-    $cred = is_string($raw) ? json_decode($raw, true) : null;
-    if (!is_array($cred) || empty($cred['private_key']) || empty($cred['client_email'])) {
-        return ['error' => 'sheet credential is not a service account', 'rows' => [], 'sellable' => 0, 'smu' => 0, 'hash' => ''];
-    }
-    if (isset($cred['type']) && $cred['type'] !== 'service_account') {
-        return ['error' => 'sheet credential is not a service account', 'rows' => [], 'sellable' => 0, 'smu' => 0, 'hash' => ''];
-    }
-    $token = pr_sheet_access_token($cred);
+    $token = pr_sheet_access_token($loaded['cred']);
     if ($token['error'] !== null) {
         return ['error' => $token['error'], 'rows' => [], 'sellable' => 0, 'smu' => 0, 'hash' => ''];
     }
@@ -620,8 +644,16 @@ function pr_sheet_access_token(array $cred): array
         'exp' => $now + 3600,
     ]));
     $input = $header . '.' . $claim;
+    $pem = (string)($cred['private_key'] ?? '');
+    if ($pem === '' || str_starts_with(strtolower(ltrim($pem)), 'file://')) {
+        return ['error' => 'sheet credential could not be signed', 'token' => ''];
+    }
+    $key = @openssl_pkey_get_private($pem);
+    if ($key === false) {
+        return ['error' => 'sheet credential could not be signed', 'token' => ''];
+    }
     $sig = '';
-    $ok = openssl_sign($input, $sig, (string)$cred['private_key'], OPENSSL_ALGO_SHA256);
+    $ok = @openssl_sign($input, $sig, $key, OPENSSL_ALGO_SHA256);
     if (!$ok) {
         return ['error' => 'sheet credential could not be signed', 'token' => ''];
     }

@@ -983,6 +983,7 @@ require __DIR__ . '/product_recognition_selfcheck_regions_read.php';
 require __DIR__ . '/product_recognition_selfcheck_studio_trim.php';
 require __DIR__ . '/product_recognition_selfcheck_backfill.php';
 require __DIR__ . '/product_recognition_selfcheck_sheet_catalog.php';
+require __DIR__ . '/product_recognition_selfcheck_sheet_credentials.php';
 require __DIR__ . '/product_recognition_selfcheck_regions_backfill.php';
 
 # --- no live row points at a deleted product node -----------------------------------------
