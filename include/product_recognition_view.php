@@ -1393,6 +1393,7 @@ function pr_identity_from_identify_result(?array $result, array $leaf_models = [
         'colorway' => '',
         'confidence' => null,
         'top_reference' => null,
+        'family_only_vote' => false,
     ];
     if ($result === null || empty($result['candidates']) || !is_array($result['candidates'][0])) {
         return $empty;
@@ -1465,6 +1466,7 @@ function pr_identity_from_identify_result(?array $result, array $leaf_models = [
         'subclass' => $facets['subclass'],
         'subclass2' => $facets['subclass2'],
         'name_resolved' => $identity !== null,
+        'family_only_vote' => false,
     ];
 }
 
@@ -1491,6 +1493,9 @@ function pr_region_identity(int $ref, string $checksum, int $index, string $mask
         if (is_array($cached) && array_key_exists('colorway', $cached)
             && array_key_exists('model_name', $cached)
             && array_key_exists('model_node', $cached)
+            # Entries written before family_only_vote existed cannot say whether the vote settled
+            # a Name. Recompute them rather than guess: a family string must never post as Name.
+            && array_key_exists('family_only_vote', $cached)
             && ($cached['prefer_models'] ?? null) === $prefer_models) {
             unset($cached['prefer_models']);
             return $cached + pr_identity_from_identify_result(null);
@@ -1656,8 +1661,10 @@ function pr_view_product_rows(int $resource): array
             'model_name' => $row_model,
             'model_node' => (int)$identity['model_node'],
             'family' => (string)($identity['family'] ?? ''),
-            'subclass' => (string)($identity['subclass'] ?? ''),
-            'subclass2' => (string)($identity['subclass2'] ?? ''),
+            # A family-only vote preselects no sub-class: it settled none, and an untouched Apply
+            # must write the Family rather than report a sub-class with no match.
+            'subclass' => $name_resolved ? (string)($identity['subclass'] ?? '') : '',
+            'subclass2' => $name_resolved ? (string)($identity['subclass2'] ?? '') : '',
             'colorway' => $row_cw,
             'name_resolved' => $name_resolved,
             # Tagged resources already have a model; the vote share is not a suggestion score.

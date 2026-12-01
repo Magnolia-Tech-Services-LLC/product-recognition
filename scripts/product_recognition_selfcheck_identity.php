@@ -451,9 +451,13 @@ pr_check("foreign Name removal uses the Name field and only a lone Name",
          str_contains($pr_ident_src, "pr_field_ref_by_name('modelkeyword');\n    if (\$name_field <= 0)")
          && str_contains($pr_ident_src, 'count($current) !== 1'));
 pr_check("name_resolved is false only for a family-only vote, never for a real Name the grammar lacks",
-         substr_count($pr_view_rows_src, "'family_only_vote'") === 2
+         substr_count($pr_view_rows_src, "'family_only_vote'") >= 2
          && str_contains($pr_view_rows_src, "'family_only_vote' => \$agg['name'] === ''")
          && str_contains($pr_view_rows_src, "!(\$from_identity && (\$identity['family_only_vote'] ?? false))"));
+pr_check("old identify cache entries without family_only_vote are recomputed; family-only rows preselect no sub-class",
+         str_contains($pr_view_rows_src, "array_key_exists('family_only_vote', \$cached)")
+         && str_contains($pr_view_rows_src, "'subclass' => \$name_resolved ? (string)(\$identity['subclass'] ?? '') : ''")
+         && pr_identity_from_identify_result(null)['family_only_vote'] === false);
 pr_check("apply rejects a chosen sub-class with no matching Name",
          str_contains($pr_apply_src, '$status = "nomatch"')
          && str_contains($pr_apply_src, 'getval("subclass", "")'));
