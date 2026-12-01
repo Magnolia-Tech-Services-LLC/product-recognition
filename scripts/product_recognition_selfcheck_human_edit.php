@@ -1239,9 +1239,10 @@ if ($he_fake) {
 
 # --- Delete added cutout, auto-refresh, Exclude mode & live preview ----------------------
 $he_view_src = $he_read('hooks/view.php');
-pr_check('cutout UX: pages/recut.php wires do=delete to pr_cutout_edit_delete()',
+pr_check('cutout UX: pages/recut.php wires do=delete to pr_cutout_edit_delete() and runs pr_cutout_auto_detect() on recut',
          str_contains($he_recut_page, "\$do === 'delete'")
-         && str_contains($he_recut_page, 'pr_cutout_edit_delete('));
+         && str_contains($he_recut_page, 'pr_cutout_edit_delete(')
+         && str_contains($he_recut_page, 'pr_cutout_auto_detect('));
 pr_check('cutout UX: view panel has Delete button for added cutouts, Exclude mode toggle, live cutout preview, and auto-reload on Add/Delete',
          str_contains($he_view_src, 'pr-fix-delete')
          && str_contains($he_view_src, 'pr-fix-mode')

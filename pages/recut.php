@@ -76,7 +76,14 @@ if ($do === 'recut') {
     if (!$saved['ok']) {
         pr_recut_reply(['error' => $explain($saved['error'])]);
     }
-    pr_recut_reply(['ok' => true, 'index' => $saved['index'], 'mask_url' => $mask_url((int)$saved['index']), 'bbox' => $cut['bbox']]);
+    $detected = pr_cutout_auto_detect($resource, $checksum, (int)$saved['index']);
+    pr_recut_reply([
+        'ok' => true,
+        'index' => $saved['index'],
+        'mask_url' => $mask_url((int)$saved['index']),
+        'bbox' => $cut['bbox'],
+        'detected' => $detected,
+    ]);
 }
 
 if ($do === 'bad' || $do === 'unbad') {
