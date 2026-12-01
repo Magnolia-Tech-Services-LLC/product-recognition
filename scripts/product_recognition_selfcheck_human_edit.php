@@ -189,6 +189,28 @@ if ($he_fake) {
                 }
                 return $out;
             }
+            if (str_starts_with($q, 'UPDATE product_suggestion SET region_index = region_index - 1')) {
+                if (!empty($he['suggestions'])) {
+                    foreach ($he['suggestions'] as &$s) {
+                        if ((int)$s['resource'] === (int)$v[0] && $s['region_index'] !== null && (int)$s['region_index'] > (int)$v[1]) {
+                            $s['region_index'] = (int)$s['region_index'] - 1;
+                        }
+                    }
+                    unset($s);
+                }
+                return [];
+            }
+            if (str_starts_with($q, "UPDATE product_bag_match SET state = 'superseded'")) {
+                if (!empty($he['matches'])) {
+                    foreach ($he['matches'] as &$m) {
+                        if (str_contains($q, 'seed_ref = ?') && (int)$m['seed_ref'] === (int)$v[0] && $m['state'] === 'open') {
+                            $m['state'] = 'superseded';
+                        }
+                    }
+                    unset($m);
+                }
+                return [];
+            }
             if (str_starts_with($q, 'DELETE FROM product_suggestion') || str_starts_with($q, 'UPDATE product_suggestion')
                 || str_starts_with($q, 'UPDATE product_bag_match')) {
                 return [];
@@ -251,29 +273,18 @@ if ($he_fake) {
                 $he['edits'] = array_values(array_filter($he['edits'], static fn(array $e): bool => (int)$e['ref'] !== (int)$v[0]));
                 return [];
             }
-            if (str_starts_with($q, 'UPDATE product_suggestion SET region_index = region_index - 1')) {
-                if (!empty($he['suggestions'])) {
-                    foreach ($he['suggestions'] as &$s) {
-                        if ((int)$s['resource'] === (int)$v[0] && $s['region_index'] !== null && (int)$s['region_index'] > (int)$v[1]) {
-                            $s['region_index'] = (int)$s['region_index'] - 1;
-                        }
-                    }
-                    unset($s);
-                }
-                return [];
-            }
             if (str_starts_with($q, 'DELETE FROM product_bag_tag WHERE ref = ?')) {
-                $he['seeds'] = array_values(array_filter($he['seeds'] ?? [], static fn(array $s): bool => (int)$s['ref'] !== (int)$v[0]));
+                $he['tags'] = array_values(array_filter($he['tags'] ?? [], static fn(array $t): bool => (int)$t['ref'] !== (int)$v[0]));
                 return [];
             }
             if (str_starts_with($q, 'UPDATE product_bag_tag SET region_index = region_index - 1')) {
-                if (!empty($he['seeds'])) {
-                    foreach ($he['seeds'] as &$s) {
-                        if ((int)$s['resource'] === (int)$v[0] && (string)$s['file_checksum'] === (string)$v[1] && (int)$s['region_index'] > (int)$v[2]) {
-                            $s['region_index'] = (int)$s['region_index'] - 1;
+                if (!empty($he['tags'])) {
+                    foreach ($he['tags'] as &$t) {
+                        if ((int)$t['resource'] === (int)$v[0] && (string)$t['file_checksum'] === (string)$v[1] && (int)$t['region_index'] > (int)$v[2]) {
+                            $t['region_index'] = (int)$t['region_index'] - 1;
                         }
                     }
-                    unset($s);
+                    unset($t);
                 }
                 return [];
             }
@@ -1255,6 +1266,38 @@ if ($he_fake) {
              && pr_cutout_edit_iou($after_boxes[0], $auto_box) > 0.999
              && !is_file(pr_mask_file(HE_REF, HE_CS, 1))
              && $GLOBALS['he']['edits'] === []);
+
+    # Also test deleting index 0 of 2 human-added cutouts: masks, .trim, .fail, suggestions and seeds shift cleanly.
+    $he_reset();
+    $GLOBALS['he']['resources'][HE_REF] = HE_CS;
+    pr_commit_regions(HE_REF, HE_CS, [], [], null);
+    $box0 = [0.05, 0.05, 0.35, 0.35];
+    $box1 = [0.55, 0.55, 0.90, 0.90];
+    pr_cutout_edit_save(HE_REF, HE_CS, -1, $box0, ['v' => 1, 'box' => $box0, 'points' => []], 'PNG-ZERO', 'm1', 1);
+    pr_cutout_edit_save(HE_REF, HE_CS, -1, $box1, ['v' => 1, 'box' => $box1, 'points' => []], 'PNG-ONE', 'm1', 1);
+    file_put_contents(pr_mask_file(HE_REF, HE_CS, 0) . '.fail', '1');
+    $GLOBALS['he']['suggestions'] = [['resource' => HE_REF, 'region_index' => 1, 'state' => 'open']];
+    $GLOBALS['he']['tags'] = [
+        ['ref' => 10, 'resource' => HE_REF, 'file_checksum' => HE_CS, 'bbox' => json_encode($box0), 'region_index' => 0],
+        ['ref' => 11, 'resource' => HE_REF, 'file_checksum' => HE_CS, 'bbox' => json_encode($box1), 'region_index' => 1],
+    ];
+    $GLOBALS['he']['matches'] = [
+        ['seed_ref' => 10, 'state' => 'open'],
+        ['seed_ref' => 11, 'state' => 'open'],
+    ];
+    $del0 = pr_cutout_edit_delete(HE_REF, HE_CS, 0, $box0);
+    $boxes_after0 = pr_decode_bboxes((string)($GLOBALS['he']['regions'][HE_REF]['bbox'] ?? ''));
+    pr_check('delete(0 of 2): shifts mask/trim/fail, supersedes deleted seed matches, shifts surviving suggestion & seed indices',
+             $del0['ok']
+             && count($boxes_after0) === 1
+             && pr_cutout_edit_iou($boxes_after0[0], $box1) > 0.999
+             && @file_get_contents(pr_mask_file(HE_REF, HE_CS, 0)) === 'PNG-ONE'
+             && !is_file(pr_mask_file(HE_REF, HE_CS, 0) . '.fail')
+             && !is_file(pr_mask_file(HE_REF, HE_CS, 1))
+             && ($GLOBALS['he']['suggestions'][0]['region_index'] ?? -1) === 0
+             && count($GLOBALS['he']['tags']) === 1 && ($GLOBALS['he']['tags'][0]['ref'] ?? 0) === 11 && ($GLOBALS['he']['tags'][0]['region_index'] ?? -1) === 0
+             && ($GLOBALS['he']['matches'][0]['state'] ?? '') === 'superseded'
+             && ($GLOBALS['he']['matches'][1]['state'] ?? '') === 'open');
 }
 
 echo "human edit selfcheck done\n";

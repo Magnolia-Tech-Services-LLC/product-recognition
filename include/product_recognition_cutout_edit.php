@@ -531,11 +531,19 @@ function pr_cutout_edit_delete(int $ref, string $checksum, int $index, array $se
             } else {
                 pr_unlink($dst_m);
             }
+            $dst_f = $dst . '.fail';
+            $src_f = $src . '.fail';
+            if (is_file($src_f)) {
+                pr_quiet_read(static fn() => rename($src_f, $dst_f));
+            } else {
+                pr_unlink($dst_f);
+            }
             pr_unlink(pr_identify_cache_file($ref, $checksum, $j));
         }
         $last = pr_mask_file($ref, $checksum, $count - 1);
         pr_unlink($last);
         pr_unlink(pr_studio_trim_marker($last));
+        pr_unlink($last . '.fail');
         pr_unlink(pr_identify_cache_file($ref, $checksum, $count - 1));
         ps_query(
             "DELETE FROM product_suggestion
@@ -557,6 +565,11 @@ function pr_cutout_edit_delete(int $ref, string $checksum, int $index, array $se
             );
             foreach (pr_cutout_edit_seeds_on($seeds, $checksum, $pre_boxes, $index) as $seed_ref) {
                 ps_query('DELETE FROM product_bag_tag WHERE ref = ?', ['i', $seed_ref]);
+                ps_query(
+                    "UPDATE product_bag_match SET state = 'superseded', updated = NOW()
+                      WHERE seed_ref = ? AND state = 'open'",
+                    ['i', $seed_ref]
+                );
             }
             ps_query(
                 'UPDATE product_bag_tag SET region_index = region_index - 1

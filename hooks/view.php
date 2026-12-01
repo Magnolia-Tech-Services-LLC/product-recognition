@@ -154,7 +154,9 @@ function HookProduct_recognitionViewCustompanels()
     $review_status = getval('pr_review', '');
     $ref_action_status = getval('pr_ref', '');
     ?>
-    <div class="RecordBox pr-panel" data-pr-resource="<?php echo (int)$ref; ?>">
+    <div class="RecordBox pr-panel" data-pr-resource="<?php echo (int)$ref; ?>"
+         data-pr-view-url="<?php echo escape(generateURL($baseurl . '/pages/view.php', ['ref' => (int)$ref])); ?>"
+         data-pr-in-modal="<?php echo $in_modal ? '1' : '0'; ?>">
         <div class="RecordPanel">
             <div class="Title"><?php echo escape($lang['product_recognition_detected']); ?></div>
             <?php
@@ -930,8 +932,6 @@ function HookProduct_recognitionViewCustompanels()
     <script type="application/json" id="pr-fix-json"><?php
         echo json_encode([
             'url' => $fix_url,
-            'view_url' => generateURL($baseurl . '/pages/view.php', ['ref' => (int)$ref]),
-            'in_modal' => $in_modal,
             'text' => [
                 'go' => $lang['product_recognition_recut_go'],
                 'working' => $lang['product_recognition_recut_working'],
@@ -1014,12 +1014,14 @@ function HookProduct_recognitionViewCustompanels()
             var drag = null, busy = false;
 
             function reloadView() {
-                if (cfg.view_url && cfg.in_modal && typeof ModalLoad === 'function') {
+                var viewUrl = panel && panel.getAttribute ? panel.getAttribute('data-pr-view-url') : '';
+                var inModal = panel && panel.getAttribute && panel.getAttribute('data-pr-in-modal') === '1';
+                if (viewUrl && inModal && typeof ModalLoad === 'function') {
                     var a = document.createElement('a');
-                    a.href = cfg.view_url;
+                    a.href = viewUrl;
                     ModalLoad(a, true);
-                } else if (cfg.view_url && typeof CentralSpaceLoad === 'function') {
-                    CentralSpaceLoad(cfg.view_url, true);
+                } else if (viewUrl && typeof CentralSpaceLoad === 'function') {
+                    CentralSpaceLoad(viewUrl, true);
                 } else {
                     window.location.reload();
                 }
