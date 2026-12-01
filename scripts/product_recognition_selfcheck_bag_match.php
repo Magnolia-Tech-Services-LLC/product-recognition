@@ -835,7 +835,7 @@ pr_check("wiring: the picker's colorway select keeps the photo-level default (de
          && str_contains($bag_view_src, "\$pre['colorway_text'] === \$cw_name ? ' selected'")
          && str_contains($bag_view_src, 'data-initial="<?php echo escape($pre[\'colorway_text\']); ?>"')
          && str_contains($bag_view_src, "color.value !== color.getAttribute('data-initial')")
-         && str_contains($bag_view_src, 'id="<?php echo escape($picker_id); ?>-bag-colorway"'));
+         && str_contains($bag_view_src, 'id="<?php echo escape($picker_id); ?>-pin-colorway"'));
 $bag_lang_src = $bag_src('languages/en.php');
 pr_check("wiring: nit round: the view panel knows the identity-notice status, the reject notice names the colorway, and no text promises a later automatic step",
          str_contains($bag_src('hooks/view.php'), "'bag_applied_identity' => 'product_recognition_bag_applied_identity'")
