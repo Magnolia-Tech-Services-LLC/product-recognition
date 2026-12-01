@@ -1364,6 +1364,10 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
               'updated' => 0, 'closed' => 0, 'blocked' => 0, 'stale' => 0, 'missing_features' => 0, 'unverified_features' => 0, 'failed_writes' => 0, 'check_failed' => 0, 'missing_candidates' => 0,
               'service_down' => false, 'service_problem' => '', 'disabled' => false,
               'auto' => 'off', 'auto_reasons' => [], 'auto_run' => '', 'auto_applied' => 0, 'auto_not_applied' => 0];
+    # With the setting on, a run that stops before the safety report is a refusal, not "off".
+    if (pr_bag_config()['auto_apply']) {
+        $stats['auto'] = 'report_error';
+    }
     pr_bag_arm_exceptions();
     if (!$dry_run) {
         pr_bag_prepare_tables();
@@ -1425,8 +1429,13 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
     # Asked here, after this run's own competitor pool was accepted (a pool refused over the cap returned above).
     $report = null;
     if ($cfg['auto_apply']) {
-        $report = pr_bag_report(static function (array $row): void {
-        });
+        try {
+            $report = pr_bag_report(static function (array $row): void {
+            });
+        } catch (Throwable $e) {
+            # A report that throws is a refusal to write, never the end of tonight's suggestions.
+            $report = ['error' => 'the safety report threw: ' . $e->getMessage(), 'verdict' => ['ok' => false, 'reasons' => []]];
+        }
         pr_bag_arm_exceptions();
     }
     $stats['auto'] = pr_bag_auto_permit($cfg, $report);
@@ -1560,6 +1569,7 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
             }
             # A row is opened only after pr_bag_pre_write on the database as it is then, not on what
             # this run read at its start.
+            $left_open = $stats['opened'] + $stats['updated'];
             $held = pr_bag_enact($decision, $q, $dry_run, $stats);
             $m = $decision['match'];
             if ($stats['auto'] !== '' || $m === null || $decision['blocked'] !== '' || !in_array($decision['action'], ['insert', 'update'], true)
@@ -1567,7 +1577,11 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
                 continue;
             }
             if ($dry_run) {
-                $stats['auto_applied']++;      # would be written; the Accept's own check is not run in a dry run
+                # Would be written, when the dry run's pre-write check left a row open (a stale or failed check opens
+                # nothing); the Accept's own check is not run in a dry run.
+                if ($stats['opened'] + $stats['updated'] > $left_open) {
+                    $stats['auto_applied']++;
+                }
                 continue;
             }
             if ($held <= 0) {
@@ -1589,7 +1603,10 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
             if (isset($seed_cutouts[$cut_key]) || isset($answered[$cut_key])) {
                 ps_query("UPDATE product_bag_match SET state = 'superseded', decided_at = NOW() WHERE ref = ? AND state = 'open'",
                          ['i', $row['ref']]);
-                $stats['closed']++;
+                # A row this run already wrote or superseded is not closed again.
+                if (sql_affected_rows() === 1) {
+                    $stats['closed']++;
+                }
             }
         }
     }
@@ -2093,7 +2110,8 @@ function pr_bag_photo_leaves(int $resource): array
  *
  * Each photo is undone as a set, inside one transaction that starts with the photo's lock (the one Accept
  * takes): pr_bag_undo_plan decides. A node is removed only when it is on the photo, no live (auto or
- * accepted) match or seed on the photo still relies on it, and no leaf that stays sits under it. What had to
+ * accepted) match or seed on the photo still relies on it, no Product suggestion a person accepted after the
+ * write names it, and no leaf that stays sits under it. What had to
  * stay is kept on the undone row (kept_written) and checked again by the next undo on the photo, so undoing
  * matches one at a time orphans nothing. The match becomes 'undone', which also keeps it from being suggested
  * or written again. Removals go through delete_resource_nodes and are written to the resource log.
@@ -2153,9 +2171,11 @@ function pr_bag_undo_matches(bool $dry_run = false, ?string $run = null, ?int $m
             $rows = ps_query("SELECT * FROM product_bag_match WHERE resource = ? AND state = 'applied'$lock", ['i', $res]);
             $undoing = [];
             $live = [];
+            $since = null;
             foreach ($rows as $r) {
                 if (in_array((int)$r['ref'], $refs, true) && $r['decided_at'] !== null && (int)$r['decided_by'] === 0 && (string)$r['auto_run'] !== '') {
                     $undoing[(int)$r['ref']] = array_merge(pr_bag_csv_ids((string)$r['name_written']), pr_bag_csv_ids((string)$r['colorway_written']));
+                    $since = $since === null ? (string)$r['decided_at'] : min($since, (string)$r['decided_at']);
                 } else {
                     $live[] = $r;
                 }
@@ -2177,6 +2197,12 @@ function pr_bag_undo_matches(bool $dry_run = false, ?string $run = null, ?int $m
             foreach (ps_query('SELECT name_node, colorway_node FROM product_bag_tag WHERE resource = ? AND file_checksum = ?', ['i', $res, 's', $checksum]) as $tag) {
                 $protect = array_merge($protect, pr_nodes_to_apply((int)$tag['name_node']), pr_model_nodes_with_ancestors((int)$tag['colorway_node']));
             }
+            # A person who accepted the same Product from the classify suggestions after the pass wrote it (that
+            # Accept adds nothing when the node is already there) relies on it too.
+            foreach (ps_query("SELECT model_node FROM product_suggestion WHERE resource = ? AND state = 'accepted' AND decided_at >= ?",
+                              ['i', $res, 's', (string)$since]) as $sugg) {
+                $protect = array_merge($protect, pr_nodes_to_apply((int)$sugg['model_node']));
+            }
             $candidates = array_merge([], ...array_values($undoing), ...array_values($owed));
             $plan = pr_bag_undo_plan($undoing, $owed, $candidates === [] ? [] : pr_bag_nodes_on_photo($res, $candidates), $protect,
                                      pr_bag_photo_leaves($res), 'pr_model_nodes_with_ancestors');
@@ -2191,11 +2217,12 @@ function pr_bag_undo_matches(bool $dry_run = false, ?string $run = null, ?int $m
             if ($plan['remove'] !== []) {
                 pr_bag_arm_exceptions();
                 delete_resource_nodes($res, $plan['remove'], false);
-                pr_bag_arm_exceptions();
-                resource_log($res, LOG_CODE_EDITED, 0, sprintf('Product recognition bag match %s undone: removed nodes %s%s',
-                    implode(', ', array_keys($undoing)), pr_bag_ids_csv($plan['remove']),
-                    $plan['protected'] === [] ? '' : '; kept ' . pr_bag_ids_csv($plan['protected']) . ' (still relied on)'));
             }
+            # Logged even when nothing could be removed, so every undo is in the photo's history.
+            pr_bag_arm_exceptions();
+            resource_log($res, LOG_CODE_EDITED, 0, sprintf('Product recognition bag match %s undone: removed nodes %s%s',
+                implode(', ', array_keys($undoing)), $plan['remove'] === [] ? 'none' : pr_bag_ids_csv($plan['remove']),
+                $plan['protected'] === [] ? '' : '; kept ' . pr_bag_ids_csv($plan['protected']) . ' (still relied on)'));
             foreach ($undoing as $ref => $unused) {
                 pr_bag_arm_exceptions();
                 ps_query("UPDATE product_bag_match SET state = 'undone', decided_at = NOW(), kept_written = ? WHERE ref = ? AND state = 'applied'",

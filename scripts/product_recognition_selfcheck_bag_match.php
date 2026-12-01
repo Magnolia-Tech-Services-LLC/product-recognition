@@ -904,7 +904,7 @@ pr_check("wiring: tags are written only by Accept (a person's, or the pass's und
          && !str_contains($bag_src('pages/apply.php'), 'pr_bag_save_tag'));
 $bag_run_fn = $bag_fn('pr_bag_run_match');
 pr_check("wiring (#37, #49): the pass writes only after its own competitor pool was accepted, the safety report ran and pr_bag_auto_permit said yes",
-         preg_match('/pr_bag_load_competitors\(.*?if \(\$competitors === null\) \{.*?return \$stats;.*?if \(\$cfg\[.auto_apply.\]\) \{\s*\$report = pr_bag_report\(.*?\$stats\[.auto.\] = pr_bag_auto_permit\(\$cfg, \$report\);.*?if \(\$stats\[.auto.\] === .{2}\) \{\s*\$auto_run = /s', $bag_run_fn) === 1
+         preg_match('/pr_bag_load_competitors\(.*?if \(\$competitors === null\) \{.*?return \$stats;.*?if \(\$cfg\[.auto_apply.\]\) \{\s*try \{\s*\$report = pr_bag_report\(.*?catch \(Throwable \$e\) \{.*?\$report = \[.error. => .*?\$stats\[.auto.\] = pr_bag_auto_permit\(\$cfg, \$report\);.*?if \(\$stats\[.auto.\] === .{2}\) \{\s*\$auto_run = /s', $bag_run_fn) === 1
          && preg_match('/\$held = pr_bag_enact\(.*?if \(\$stats\[.auto.\] !== .{2} \|\| .*?pr_bag_auto_write_ok\(.*?continue;.*?if \(\$dry_run\) \{.*?continue;.*?pr_bag_accept_match\(\$held, 0, \$ignored_identity, \$auto_run, \$cfg, \$withheld\)/s', $bag_run_fn) === 1
          && substr_count($bag_src('include/product_recognition_bag_match.php'), 'pr_bag_accept_match(') === 2);
 pr_check("wiring: an undone match is never suggested or written again (run's decided rows and the pre-write check count it as rejected)",

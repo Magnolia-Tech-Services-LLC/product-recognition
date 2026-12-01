@@ -786,7 +786,9 @@ switch ($mode) {
             if ($arg === '--dry-run') {
                 continue;
             }
-            if (!preg_match('/^--(run)=([0-9]{14}-[0-9a-f]{6})$/', $arg, $um) && !preg_match('/^--(match|resource)=([1-9]\d*)$/', $arg, $um)) {
+            # A repeated selector (--run=A --run=B) stops too, rather than silently taking the last one.
+            if ((!preg_match('/^--(run)=([0-9]{14}-[0-9a-f]{6})$/', $arg, $um) && !preg_match('/^--(match|resource)=([1-9]\d*)$/', $arg, $um))
+                || isset($undo_sel[$um[1]])) {
                 $undo_sel = null;
                 break;
             }
