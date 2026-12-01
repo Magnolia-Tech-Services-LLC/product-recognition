@@ -1,0 +1,10 @@
+[Unit]
+Description=Sunday Golf product recognition night shift
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker exec resourcespace-cron-1 php -d max_execution_time=0 /var/www/html/plugins/product_recognition/scripts/product_recognition_cli.php --all
+TimeoutStartSec=12h
+Nice=10

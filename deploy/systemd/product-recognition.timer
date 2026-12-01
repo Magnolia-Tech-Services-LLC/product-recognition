@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Sunday Golf product recognition at 2:00am Chicago
+
+[Timer]
+OnCalendar=*-*-* 00:00:00
+AccuracySec=1min
+Persistent=false
+Unit=product-recognition.service
+
+[Install]
+WantedBy=timers.target

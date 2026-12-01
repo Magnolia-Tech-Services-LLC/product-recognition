@@ -18,8 +18,15 @@ choose the product field. --migrate-family remaps those rows. Do not pick Family
 4. Open the plugin setup page only after migrate. Set Service URL if it is not the Docker
    default http://product-recognition:8001. Optional: colorway, resource types, segment classes.
    There is no product-field setting. Products come from the Master Product List.
-5. Nightly cron (or the CLI) builds references from tagged resources, embeds previews,
-   calibrates per-product thresholds, and opens suggestions for review.
+5. Install the nightly systemd timer on the Docker host (the ResourceSpace cron hook does not
+   run the nightly pass; this timer runs product_recognition_cli.php --all inside
+   resourcespace-cron-1 to build references, embed previews, calibrate per-product thresholds,
+   and open suggestions for review):
+
+     sudo cp deploy/systemd/product-recognition.service deploy/systemd/product-recognition.timer /etc/systemd/system/
+     sudo systemctl daemon-reload
+     sudo systemctl enable --now product-recognition.timer
+     systemctl list-timers product-recognition.timer
 6. Grant "Accept product suggestions" to the groups that may write tags from the queue.
 7. Put a Google service-account JSON at /opt/rs-defaults/google-sheets.json inside the
    container (not in the web root) and share the Master Product List with that account.
