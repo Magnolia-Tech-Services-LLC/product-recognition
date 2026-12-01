@@ -1447,7 +1447,8 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
     $withheld = [];
     if ($stats['auto'] === '') {
         $auto_run = gmdate('YmdHis') . '-' . bin2hex(random_bytes(3));
-        $stats['auto_run'] = $auto_run;
+        # A dry run writes nothing, so it names no run to undo.
+        $stats['auto_run'] = $dry_run ? '' : $auto_run;
         $withheld = pr_nodes_withheld_from_auto_apply();
     }
     # A seed still waiting for its features will be usable soon: what was found from it stays open.
@@ -2194,11 +2195,11 @@ function pr_bag_undo_matches(bool $dry_run = false, ?string $run = null, ?int $m
             }
             # What stays relies on: every live applied match (a person's or the pass's), a person's seeds here, and every
             # Product a person accepted from the classify suggestions on the photo, whenever (that Accept adds nothing when
-            # the node is already there, and an earlier undo overwrote the time its kept nodes were written).
-            $checksum = (string)(pr_bag_current_cutouts([$res])[$res]['file_checksum'] ?? '');
+            # the node is already there, and an earlier undo overwrote the time its kept nodes were written). Seeds on an
+            # older file checksum count too: a person still said what the bag is, and protecting more only keeps a tag.
             $protect = pr_bag_undo_protect(
                 $live,
-                ps_query('SELECT name_node, colorway_node FROM product_bag_tag WHERE resource = ? AND file_checksum = ?', ['i', $res, 's', $checksum]),
+                ps_query('SELECT name_node, colorway_node FROM product_bag_tag WHERE resource = ?', ['i', $res]),
                 array_map(static fn(array $r): int => (int)$r['model_node'],
                           ps_query("SELECT model_node FROM product_suggestion WHERE resource = ? AND state = 'accepted'", ['i', $res])),
                 'pr_nodes_to_apply', 'pr_model_nodes_with_ancestors'
