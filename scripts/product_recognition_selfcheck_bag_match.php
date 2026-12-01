@@ -21,12 +21,13 @@ include_once dirname(__DIR__) . '/include/product_recognition_bag_gates.php';
 
 # --- config: cutoffs are the spec's, and there is no switch that writes tags ----------------
 $bag_cfg = pr_bag_config([]);
-pr_check("config defaults: cutoffs .85/.10 and .90/.10, review floor .75, no auto-apply setting at all",
+pr_check("config defaults: cutoffs .85/.10 and .90/.10, review floor .75, automatic writing off, no per-gate switches",
          $bag_cfg['colorway_sim'] === 0.85 && $bag_cfg['colorway_margin'] === 0.10
          && $bag_cfg['product_sim'] === 0.90 && $bag_cfg['product_margin'] === 0.10
          && $bag_cfg['review_floor'] === 0.75 && $bag_cfg['copy_segments'] === []
          && !array_key_exists('colorway_auto', $bag_cfg) && !array_key_exists('product_auto', $bag_cfg)
-         && !array_key_exists('colorway_auto', pr_bag_config(['product_recognition_bag_colorway_auto_apply' => true])));
+         && !array_key_exists('colorway_auto', pr_bag_config(['product_recognition_bag_colorway_auto_apply' => true]))
+         && $bag_cfg['auto_apply'] === false);
 $bag_seg = pr_bag_config(['product_recognition_bag_copy_segments' => "Copy, Goat Hill (Copy);; "]);
 pr_check("config: copy segments read from settings, folded and deduplicated",
          $bag_seg['copy_segments'] === ['copy', 'goat hill copy']);
@@ -218,6 +219,129 @@ pr_check("seed reason: usable is '' with the cutout it binds to; every way a see
 pr_check("seed reason: Accept stands on a usable seed or one only waiting for its features, on no other",
          pr_bag_seed_reason_acceptable('') && pr_bag_seed_reason_acceptable('features_pending')
          && !pr_bag_seed_reason_acceptable('features_failed') && !pr_bag_seed_reason_acceptable('node_gone') && !pr_bag_seed_reason_acceptable('cutout_unusable'));
+
+# --- automatic writing (#37): off by default, and only behind a passing safety report -------------
+pr_check("auto: off by default; the classify flag does not turn it on; only exactly true does",
+         pr_bag_config([])['auto_apply'] === false
+         && pr_bag_config(['product_recognition_auto_apply' => true])['auto_apply'] === false
+         && pr_bag_config(['product_recognition_bag_auto_apply' => '1'])['auto_apply'] === false
+         && pr_bag_config(['product_recognition_bag_auto_apply' => 1])['auto_apply'] === false
+         && pr_bag_config(['product_recognition_bag_auto_apply' => true])['auto_apply'] === true);
+$bag_cfg_text = (string)file_get_contents(dirname(__DIR__) . '/config/config.php');
+pr_check("auto: config/config.php ships it off",
+         preg_match('/^\$product_recognition_bag_auto_apply = false;$/m', $bag_cfg_text) === 1
+         && preg_match('/^\$product_recognition_bag_auto_apply = (?!false;)/m', $bag_cfg_text) === 0);
+$bag_on = pr_bag_config(['product_recognition_bag_auto_apply' => true]);
+$bag_pass = ['error' => null, 'verdict' => ['ok' => true, 'reasons' => []]];
+pr_check("auto permit: off is off whatever the report says",
+         pr_bag_auto_permit($bag_cfg, $bag_pass) === 'off' && pr_bag_auto_permit($bag_cfg, null) === 'off');
+pr_check("auto permit: on needs a report that finished and passed; no report, a stopped one or a failing one refuses",
+         pr_bag_auto_permit($bag_on, $bag_pass) === ''
+         && pr_bag_auto_permit($bag_on, null) === 'report_error'
+         && pr_bag_auto_permit($bag_on, ['error' => 'the service did not answer', 'verdict' => ['ok' => true, 'reasons' => []]]) === 'report_error'
+         && pr_bag_auto_permit($bag_on, ['error' => null, 'verdict' => ['ok' => false, 'reasons' => ['pair: 0 of 0']]]) === 'report_not_met');
+$bag_refused_note = null;
+$bag_big = array_fill(0, 5, ['product' => 9, 'colorway' => 9, 'shoot' => '']);
+pr_check("auto permit (#49): a competitor pool refused over the cap stops the report, and that refuses writing",
+         pr_bag_trim_competitors($bag_big, [], 4, $bag_refused_note) === null && is_string($bag_refused_note)
+         && pr_bag_auto_permit($bag_on, ['error' => $bag_refused_note, 'verdict' => pr_bag_report_verdict([], 1)]) === 'report_error');
+$bag_am = ['name_node' => 7, 'similarity' => 0.95, 'margin' => 0.2, 'same_shoot' => 1];
+$bag_empty_photo = ['products' => [], 'colorways' => [], 'cutouts' => 2];
+pr_check("auto write: the strict gate and pr_bag_auto_ok on the photo now, never a withheld product",
+         pr_bag_auto_write_ok($bag_am, $bag_empty_photo, 7, $bag_cfg)
+         && !pr_bag_auto_write_ok(['similarity' => 0.89] + $bag_am, $bag_empty_photo, 7, $bag_cfg)
+         && !pr_bag_auto_write_ok(['margin' => 0.05] + $bag_am, $bag_empty_photo, 7, $bag_cfg)
+         && !pr_bag_auto_write_ok(['same_shoot' => 0] + $bag_am, $bag_empty_photo, 7, $bag_cfg)
+         && !pr_bag_auto_write_ok($bag_am, ['products' => [9]] + $bag_empty_photo, 7, $bag_cfg)
+         && !pr_bag_auto_write_ok($bag_am, $bag_empty_photo, 7, $bag_cfg, [7 => true])
+         && pr_bag_auto_write_ok(['name_node' => null, 'similarity' => 0.86, 'margin' => 0.11, 'same_shoot' => 0],
+                                 ['products' => [7], 'colorways' => [], 'cutouts' => 1], 7, $bag_cfg)
+         && !pr_bag_auto_write_ok(['name_node' => null, 'similarity' => 0.86, 'margin' => null, 'same_shoot' => 0],
+                                  ['products' => [7], 'colorways' => [], 'cutouts' => 1], 7, $bag_cfg));
+
+# --- an automatic tag never becomes a seed ---------------------------------------------------------
+$bag_auto_row = ['resource' => 5, 'region_index' => 0, 'file_checksum' => 'abc', 'bbox' => '[0.1,0.1,0.5,0.9]', 'name_node' => 7, 'colorway_node' => 3];
+$bag_reason_auto = static fn(array $autos, array $tag = []): string
+    => pr_bag_seed_reason($tag + $bag_tag, $bag_now_s, $bag_feat_ok, [7 => 'P', 8 => 'Q'], [3 => 'C', 4 => 'D'], $autos)['reason'];
+$bag_two_cuts = ['file_checksum' => 'abc', 'bboxes' => [0 => [.1, .1, .5, .9], 1 => [.6, .1, .9, .9]]];
+pr_check("seed: a seed that repeats an automatic write on its cutout is ignored ('auto_written'), with or without the match's Product",
+         $bag_reason_auto([$bag_auto_row]) === 'auto_written'
+         && $bag_reason_auto([['name_node' => null] + $bag_auto_row]) === 'auto_written'
+         && $bag_reason_auto([]) === ''
+         && !pr_bag_seed_reason_acceptable('auto_written'));
+pr_check("seed: scoped to the cutout and the values: another bag of the photo, another colorway or product, or another file still counts",
+         pr_bag_seed_reason(['region_index' => 1, 'bbox' => '[0.6,0.1,0.9,0.9]'] + $bag_tag, $bag_two_cuts, $bag_feat_ok, [7 => 'P'], [3 => 'C'], [$bag_auto_row])['reason'] === ''
+         && pr_bag_seed_reason($bag_tag, $bag_two_cuts, $bag_feat_ok, [7 => 'P'], [3 => 'C'], [$bag_auto_row])['reason'] === 'auto_written'
+         && $bag_reason_auto([['colorway_node' => 4] + $bag_auto_row]) === ''
+         && $bag_reason_auto([['name_node' => 8] + $bag_auto_row]) === ''
+         && $bag_reason_auto([['file_checksum' => 'old'] + $bag_auto_row]) === '');
+
+# --- undo: never orphan a tag, never take one something live relies on ------------------------------
+# Colorway tree: 20 (parent) > 21, 22. Product tree: 10 (parent) > 11.
+$bag_anc = static fn(int $n): array => [20 => [20], 21 => [20, 21], 22 => [20, 22], 10 => [10], 11 => [10, 11]][$n] ?? [$n];
+$bag_rel = static fn(array $rows): array => pr_bag_relied_on($rows, $bag_anc, $bag_anc);
+$bag_A = ['name_node' => null, 'colorway_node' => 21, 'name_written' => '', 'colorway_written' => '20,21'];
+$bag_B = ['name_node' => null, 'colorway_node' => 21, 'name_written' => '', 'colorway_written' => ''];
+pr_check("relied on: what a live match wrote, plus its Product and Colorway with ancestors even when it wrote nothing",
+         $bag_rel([$bag_B]) === [20, 21]
+         && $bag_rel([['name_node' => 11, 'colorway_written' => '99'] + $bag_B]) === [99, 10, 11, 20, 21]);
+# A wrote 20,21; B (also automatic) stands on the same colorway. Undo A alone, then B alone.
+$bag_u1 = pr_bag_undo_plan([1 => [20, 21]], [], [20, 21], $bag_rel([$bag_B]), [21], $bag_anc);
+pr_check("undo by match: A alone keeps 20,21 (B still relies on them) and records them as kept on A",
+         $bag_u1['remove'] === [] && $bag_u1['kept'] === [1 => [20, 21]] && $bag_u1['protected'] === [20, 21]);
+$bag_u2 = pr_bag_undo_plan([2 => []], [1 => $bag_u1['kept'][1]], [20, 21], $bag_rel([]), [21], $bag_anc);
+pr_check("undo by match (ORPHAN FIX): then B alone removes what A had to keep, and nothing is left owed",
+         $bag_u2['remove'] === [20, 21] && $bag_u2['kept'] === [2 => [], 1 => []]);
+$bag_old = pr_bag_undo_plan([2 => []], [], [20, 21], $bag_rel([]), [21], $bag_anc);
+pr_check("undo by match: without A's kept remainder the same undo would have orphaned 20,21 (what the old branch did)",
+         $bag_old['remove'] === []);
+$bag_run = pr_bag_undo_plan([1 => [20, 21], 2 => []], [], [20, 21], $bag_rel([]), [21], $bag_anc);
+pr_check("undo by run: A and B together remove 20,21 at once",
+         $bag_run['remove'] === [20, 21] && $bag_run['kept'] === [1 => [], 2 => []]);
+$bag_P = ['name_node' => null, 'colorway_node' => 21, 'name_written' => '', 'colorway_written' => ''];
+$bag_up = pr_bag_undo_plan([1 => [20, 21]], [], [20, 21], $bag_rel([$bag_P]), [21], $bag_anc);
+pr_check("undo: a person's accepted match on the photo keeps what it stands on",
+         $bag_up['remove'] === [] && $bag_up['kept'] === [1 => [20, 21]]);
+$bag_seedp = pr_bag_undo_plan([1 => [20, 21]], [], [20, 21], [20, 21], [21], $bag_anc);
+pr_check("undo: a person's seed on the photo keeps its Product and Colorway", $bag_seedp['remove'] === []);
+$bag_hand = pr_bag_undo_plan([1 => [20, 21]], [], [20, 21], [], [21, 22], $bag_anc);
+pr_check("undo: a parent stays while a leaf under it stays (22, added by hand); the leaf the match wrote goes",
+         $bag_hand['remove'] === [21] && $bag_hand['kept'] === [1 => [20]] && $bag_hand['protected'] === [20]);
+$bag_hand2 = pr_bag_undo_plan([2 => []], [1 => $bag_hand['kept'][1]], [20], [], [22], $bag_anc);
+pr_check("undo: the kept parent is checked again later and still stays under the hand-added leaf",
+         $bag_hand2['remove'] === [] && $bag_hand2['kept'][1] === [20]);
+# A undone earlier removed 21; a person put 21 back by hand. A's kept list is empty, so undoing B never touches it.
+$bag_back = pr_bag_undo_plan([2 => [11]], [1 => []], [11, 21], [], [11, 21], $bag_anc);
+pr_check("undo: a tag a person put back by hand after an undo is never a candidate again (only kept remainders are)",
+         $bag_back['remove'] === [11] && !in_array(21, $bag_back['remove'], true));
+$bag_gone = pr_bag_undo_plan([1 => [20, 21]], [], [20], [], [], $bag_anc);
+pr_check("undo: a written node already off the photo is counted gone, and kept lists only hold what is still there",
+         $bag_gone['already_gone'] === [21] && $bag_gone['remove'] === [20] && $bag_gone['kept'] === [1 => []]);
+# Auto A writes P (11 under 10) at t1; a person accepts the classify suggestion for P at t2 (adds nothing); auto B
+# also stands on P at t3. Undo A keeps P for B; then undo B must still keep P for the person's acceptance.
+$bag_PA = ['name_node' => 11, 'colorway_node' => 21, 'name_written' => '10,11', 'colorway_written' => ''];
+$bag_PB = ['name_node' => 11, 'colorway_node' => 21, 'name_written' => '', 'colorway_written' => ''];
+$bag_ua = pr_bag_undo_plan([1 => [10, 11]], [], [10, 11], pr_bag_undo_protect([$bag_PB], [], [11], $bag_anc, $bag_anc), [11, 21], $bag_anc);
+$bag_ub = pr_bag_undo_plan([2 => []], [1 => $bag_ua['kept'][1]], [10, 11], pr_bag_undo_protect([], [], [11], $bag_anc, $bag_anc), [11, 21], $bag_anc);
+pr_check("undo: a Product a person accepted from classify (whenever) survives undoing A, then B, though B's undo time is later",
+         $bag_ua['remove'] === [] && $bag_ua['kept'] === [1 => [10, 11]]
+         && $bag_ub['remove'] === [] && $bag_ub['kept'][1] === [10, 11]
+         && pr_bag_undo_plan([2 => []], [1 => [10, 11]], [10, 11], pr_bag_undo_protect([], [], [], $bag_anc, $bag_anc), [11], $bag_anc)['remove'] === [10, 11]);
+pr_check("undo protect: live matches, seeds (Product and Colorway) and accepted products, deduplicated",
+         pr_bag_undo_protect([$bag_B], [['name_node' => 11, 'colorway_node' => 22]], [11], $bag_anc, $bag_anc) === [20, 21, 10, 11, 22]);
+pr_check("undo: nothing to undo removes nothing", pr_bag_undo_plan([], [], [5], [], [5], $bag_anc)['remove'] === []);
+pr_check("tables: the columns added later are in the CREATE statement exactly as pr_bag_ensure_columns adds them",
+         (static function (): bool {
+             $defs = pr_bag_table_definitions();
+             foreach (pr_bag_added_columns() as $table => $cols) {
+                 foreach ($cols as $name => $def) {
+                     if (!str_contains($defs[$table], "$name $def,")) {
+                         return false;
+                     }
+                 }
+             }
+             return true;
+         })());
 
 # --- a blocked preferred row gives way to an acceptable one from the other gate ----------------
 $bag_q_blk = ['photo' => ['products' => [7], 'colorways' => [4], 'cutouts' => 2], 'shoot' => '10,20'];
@@ -674,7 +798,7 @@ pr_check("wiring: U2 an unreadable mask header is null (no row, the try given ba
          && !str_contains($bag_match_src, 'pr_bag_png_has_alpha'));
 pr_check("wiring: U3 the final row is read back inside the transaction before commit, for a seed and for an opened match; a missing row rolls back and reports failure",
          preg_match('/pr_bag_store_tag_locked\\(.*?pr_bag_require_row\\(.*?catch \\(PrBagRowMissing.*?db_rollback_transaction.*?return false;.*?db_end_transaction/s', $bag_fn('pr_bag_store_tag')) === 1
-         && preg_match('/INSERT INTO product_bag_match.*?pr_bag_require_row\\(.*?catch \\(PrBagRowMissing.*?db_rollback_transaction.*?failed_writes.*?return;.*?db_end_transaction/s', $bag_fn('pr_bag_enact')) === 1
+         && preg_match('/INSERT INTO product_bag_match.*?pr_bag_require_row\\(.*?catch \\(PrBagRowMissing.*?db_rollback_transaction.*?failed_writes.*?return 0;.*?db_end_transaction/s', $bag_fn('pr_bag_enact')) === 1
          && str_contains($bag_fn('pr_bag_require_row'), 'throw new PrBagRowMissing'));
 pr_check("wiring: a rolled-back claim ('clean') takes back the planned nodes through the same protect set as a reopen, and only a reopen touches the row",
          !str_contains($bag_recover, "=== 'clean'") && preg_match("/pr_bag_recover_plan\\(.*?delete_resource_nodes\\(.*?\\\$action === 'reopen' && \\\$removed.*?SET state = 'open'/s", $bag_recover) === 1
@@ -726,7 +850,7 @@ pr_check("wiring: seeds' cutouts get their features first, every run, with their
          && preg_match('/\\$seed_phase = true;.*?if \\(\\$seed_phase\\) \\{.*?\\$pos = &\\$seed_pos;.*?\\} else \\{.*?\\$pos = &\\$cursor;/s', $bag_fn('pr_bag_backfill_features')) === 1
          && str_contains($bag_fn('pr_bag_backfill_features'), "'seed_computed'") && str_contains(file_get_contents(__DIR__ . '/product_recognition_cli.php'), 'seed_computed'));
 pr_check("wiring: the nightly pass opens nothing when the pre-write check could not be made ('failed'), in the live and the dry-run branch, and counts it",
-         preg_match("/pr_bag_pre_write\\(\\\$row\\)\\['status'\\];.*?'failed'.*?check_failed.*?pr_bag_pre_write\\(\\\$row, true\\)\\['status'\\];\\s*if \\(\\\$status === 'gone' \\|\\| \\\$status === 'failed'\\).*?db_rollback_transaction.*?return;/s", $bag_fn('pr_bag_enact')) === 1);
+         preg_match("/pr_bag_pre_write\\(\\\$row\\)\\['status'\\];.*?'failed'.*?check_failed.*?pr_bag_pre_write\\(\\\$row, true\\)\\['status'\\];\\s*if \\(\\\$status === 'gone' \\|\\| \\\$status === 'failed'\\).*?db_rollback_transaction.*?return 0;/s", $bag_fn('pr_bag_enact')) === 1);
 pr_check("wiring: S1 the feature and match passes arm use_error_exception at the start, again after get_sysvar, and per page/cutout, so a SQL error throws into the finally that saves the cursor",
          str_contains($bag_fn('pr_bag_arm_exceptions'), "\$GLOBALS['use_error_exception'] = true")
          && preg_match("/pr_bag_arm_exceptions\\(\\);.*?get_sysvar\\('product_recognition_bag_feature_position'.*?pr_bag_arm_exceptions\\(\\);.*?foreach \\(\\\$rows as \\\$row\\) \\{\\s*pr_bag_arm_exceptions\\(\\);/s", $bag_fn('pr_bag_backfill_features')) === 1
@@ -784,13 +908,60 @@ pr_check("wiring: opening a suggestion takes the photo's lock, checks pr_bag_pre
          && str_contains($bag_fn('pr_bag_pre_write'), "state = 'applied' AND ref <> ?"));
 pr_check("wiring: the end of a run closes open rows for cutouts accepted meanwhile, read again at that point",
          preg_match('/pr_bag_answered_cutouts\(\).*?isset\(\$answered\[\$cut_key\]\)/s', $bag_fn('pr_bag_run_match')) === 1);
-pr_check("wiring: nothing but a person's Accept writes tags: no auto-apply settings, no undo, one add_resource_nodes caller, no seed save in apply.php",
+pr_check("wiring: tags are written only by Accept (a person's, or the pass's under the automatic gate); one add_resource_nodes caller; no seed save in apply.php",
          substr_count($bag_src('include/product_recognition_bag_match.php'), 'add_resource_nodes(') === 2
-         && !str_contains($bag_src('include/product_recognition_bag_match.php'), 'pr_bag_undo')
+         && substr_count($bag_accept, 'add_resource_nodes(') === 2
          && !str_contains($bag_src('include/product_recognition_bag_match.php'), 'pr_bag_apply_match')
          && !str_contains($bag_src('config/config.php'), 'bag_colorway_auto_apply') && !str_contains($bag_src('config/config.php'), 'bag_product_auto_apply')
-         && !str_contains($bag_src('scripts/product_recognition_cli.php'), 'undo-bag-matches')
          && !str_contains($bag_src('pages/apply.php'), 'pr_bag_save_tag'));
+$bag_run_fn = $bag_fn('pr_bag_run_match');
+pr_check("wiring (#37, #49): the pass writes only after its own competitor pool was accepted, the safety report ran and pr_bag_auto_permit said yes",
+         preg_match('/pr_bag_load_competitors\(.*?if \(\$competitors === null\) \{.*?return \$stats;.*?if \(\$cfg\[.auto_apply.\]\) \{\s*try \{\s*\$report = pr_bag_report\(.*?catch \(Throwable \$e\) \{.*?\$report = \[.error. => .*?\$stats\[.auto.\] = pr_bag_auto_permit\(\$cfg, \$report\);.*?if \(\$stats\[.auto.\] === .{2}\) \{\s*\$auto_run = /s', $bag_run_fn) === 1
+         && preg_match('/\$held = pr_bag_enact\(.*?if \(\$stats\[.auto.\] !== .{2} \|\| .*?pr_bag_auto_write_ok\(.*?continue;.*?if \(\$dry_run\) \{.*?continue;.*?pr_bag_accept_match\(\$held, 0, \$ignored_identity, \$auto_run, \$cfg, \$withheld\)/s', $bag_run_fn) === 1
+         && substr_count($bag_src('include/product_recognition_bag_match.php'), 'pr_bag_accept_match(') === 2);
+pr_check("wiring: an undone match is never suggested or written again (run's decided rows and the pre-write check count it as rejected)",
+         str_contains($bag_run_fn, "state IN ('rejected','undone','applied','open')")
+         && preg_match("/\\\$state === 'applied'.*?elseif \\(\\\$state === 'open'\\).*?\\} else \\{\\s*\\\$rejected\\[/s", $bag_run_fn) === 1
+         && str_contains($bag_fn('pr_bag_pre_write'), "state IN ('rejected','undone') AND colorway_node = ?"));
+pr_check("wiring: the automatic Accept asks no edit access but only runs in the CLI as user 0, re-checks the gate on the photo now under the lock, records its run in the claim, and fills no identity fields",
+         str_contains($bag_accept, "\$auto ? (\$user !== 0 || PHP_SAPI !== 'cli') : !pr_can_edit_resource(\$resource)")
+         && preg_match('/pr_bag_lock_photo\(\$resource\).*?pr_bag_pre_write\(\$m, true\);\s*if \(\$auto && .*?pr_bag_auto_write_ok\(\$m, \$check\[.photo.\].*?\$check\[.status.\] = .blocked.;/s', $bag_accept) === 1
+         && preg_match('/if \(\$auto\) \{\s*ps_query\("UPDATE product_bag_match SET state = .applied.[^"]*auto_run = \?/s', $bag_accept) === 1
+         && str_contains($bag_accept, 'if (!$auto && $name_missing !== [] && $name_node !== null) {')
+         && str_contains($bag_accept, 'undo with --undo-bag-matches --run='));
+preg_match('/\} else \{\s*(ps_query\("UPDATE product_bag_match SET state = .applied.*?\);)/s', $bag_accept, $bag_pc);
+$bag_person_claim = (string)($bag_pc[1] ?? 'auto_run');
+$bag_web = '';
+foreach (array_merge(glob(dirname(__DIR__) . '/hooks/*.php'), glob(dirname(__DIR__) . '/pages/*.php')) as $bag_file) {
+    $bag_web .= (string)file_get_contents($bag_file);
+}
+pr_check("wiring: web paths never name the columns the CLI adds (a person's claim, the seed check, hooks and pages)",
+         !str_contains($bag_person_claim, 'auto_run') && !str_contains($bag_person_claim, 'kept_written')
+         && !str_contains($bag_fn('pr_bag_auto_written'), 'auto_run') && !str_contains($bag_fn('pr_bag_pre_write'), 'auto_run')
+         && !str_contains($bag_fn('pr_bag_seed_reason_now'), 'auto_run')
+         && !str_contains($bag_web, 'auto_run') && !str_contains($bag_web, 'kept_written'));
+pr_check("wiring: the CLI writing modes add the later columns, and a column that cannot be added stops the run",
+         preg_match('/pr_bag_ensure_unique_keys\(\);\s*if \(\$problem === .{2}\) \{\s*\$problem = pr_bag_ensure_columns\(\);/s', $bag_fn('pr_bag_prepare_tables')) === 1
+         && str_contains($bag_fn('pr_bag_ensure_columns'), 'ALTER TABLE $table ADD COLUMN $name'));
+pr_check("wiring: an automatic tag is never a seed: seed loading and the check before Accept both pass the auto-written matches (decided_by 0)",
+         str_contains($bag_fn('pr_bag_load_seeds'), '$auto[$resource] ?? []')
+         && str_contains($bag_fn('pr_bag_seed_reason_now'), 'pr_bag_auto_written([$resource])')
+         && str_contains($bag_fn('pr_bag_auto_written'), "state = 'applied' AND decided_by = 0"));
+$bag_undo = $bag_fn('pr_bag_undo_matches');
+pr_check("wiring: undo takes only the pass's complete writes, one photo at a time under the photo's lock, through pr_bag_undo_plan and the shared relied-on set",
+         str_contains($bag_undo, "state = 'applied' AND decided_by = 0 AND auto_run <> ''")
+         && preg_match('/db_begin_transaction\(.pr_bag_undo.\).*?pr_bag_lock_photo\(\$res\).*?FOR UPDATE.*?pr_bag_undo_protect\(\s*\$live,.*?product_bag_tag.*?product_suggestion.*?pr_bag_undo_plan\(.*?delete_resource_nodes\(\$res, \$plan\[.remove.\], false\).*?resource_log\(.*?SET state = .undone., decided_at = NOW\(\), kept_written = \?.*?SET kept_written = \? WHERE ref = \? AND state = .undone.*?db_end_transaction/s', $bag_undo) === 1
+         && str_contains($bag_undo, "['decided_at'] === null") && str_contains($bag_undo, "state = 'undone' AND kept_written <> ''")
+         && str_contains($bag_undo, 'FROM product_suggestion WHERE resource = ? AND state = \'accepted\'", [\'i\', $res])')
+         && !str_contains($bag_undo, 'decided_at >=') && str_contains($bag_undo, 'pr_bag_undo_protect(')
+         && str_contains($bag_undo, "'pr_bag_undo_matches needs exactly one of run, match or resource'"));
+pr_check("wiring: Accept's recovery and undo share pr_bag_relied_on; a reopened automatic claim drops its run id",
+         str_contains($bag_fn('pr_bag_accept_recover'), "pr_bag_relied_on(\$others, 'pr_nodes_to_apply', 'pr_model_nodes_with_ancestors')")
+         && str_contains($bag_fn('pr_bag_accept_recover'), "(\$auto ? \", auto_run = ''\" : '')"));
+$bag_cli = $bag_src('scripts/product_recognition_cli.php');
+pr_check("wiring: --undo-bag-matches needs exactly one selector (a missing or mistyped one stops), runs under the lock, and --bag-match prints the run id",
+         preg_match("/case '--undo-bag-matches':.*?count\\(\\\$undo_sel\\) !== 1.*?exit\\(1\\);.*?\\\$pr_cli_run\\(fn\\(\\) => pr_bag_undo_matches\\(/s", $bag_cli) === 1
+         && str_contains($bag_cli, 'undo with --undo-bag-matches --run=%s'));
 pr_check("wiring: the nightly bag stage turns on use_error_exception and restores it, so a SQL error cannot end the CLI run",
          preg_match('/use_error_exception.*?= true;.*?pr_bag_backfill_features.*?pr_bag_run_match.*?finally/s', $bag_fn('pr_bag_nightly')) === 1);
 pr_check("wiring: an open row is checked with pr_bag_pre_write before it is inserted",
@@ -819,7 +990,7 @@ pr_check("wiring: a failing cutout is judged by pr_bag_failure_plan, probing the
 pr_check("wiring: the match pass drops stale feature rows before it looks for seeds, so a night with no seeds still does",
          preg_match('/pr_bag_drop_stale_pass\(.*?pr_bag_load_seeds\(/s', $bag_fn('pr_bag_run_match')) === 1);
 pr_check("wiring: every writing CLI mode creates the tables and checks the UNIQUE keys first; seeds, queries and competitors skip resources in the deletion state",
-         substr_count($bag_match_src, 'pr_bag_prepare_tables();') === 3 && str_contains($bag_fn('pr_ensure_unique_key'), 'ADD UNIQUE KEY')
+         substr_count($bag_match_src, 'pr_bag_prepare_tables();') === 4 && str_contains($bag_fn('pr_ensure_unique_key'), 'ADD UNIQUE KEY')
          && !str_contains($bag_fn('pr_ensure_unique_key'), 'DELETE')
          && str_contains($bag_fn('pr_bag_ensure_unique_keys'), 'pr_ensure_unique_key(')
          && substr_count((string)file_get_contents(__DIR__ . '/product_recognition_cli.php'), 'pr_region_ensure_unique_key()') === 2

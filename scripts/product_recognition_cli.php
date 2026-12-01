@@ -27,12 +27,19 @@
  *   php product_recognition_cli.php --import-bag-tags=FILE [--dry-run]   # JSON rows, see below
  *   php product_recognition_cli.php --bag-match [--dry-run]
  *   php product_recognition_cli.php --bag-match-report                   # read-only
+ *   php product_recognition_cli.php --undo-bag-matches (--run=ID | --match=N | --resource=N) [--dry-run]
  *   php product_recognition_cli.php --all
  *
  * Bag tags (#34): FILE is a JSON array of {resource, region_index, file_checksum, bbox, name,
  * colorway, user}; bbox is [x1, y1, x2, y2], the box's corners as fractions of the image (not x, y, w, h).
  * A row is taken only if its file checksum and cutout box (overlap >= 0.9)
  * still match, both labels exist, and it has a product.
+ *
+ * --undo-bag-matches (#37) takes back what the nightly pass wrote unattended (product_recognition_bag_auto_apply):
+ * a whole run (the id --bag-match prints and each resource log note carries), one match, or every automatic
+ * match on one photo. Exactly one selector. A person's accepted match is never undone.
+ * Known limit: a tag a person adds again by hand after the automatic write (including re-saving the field) cannot
+ * be told apart from the pass's, and undo removes it.
  *
  * --values-file=FILE: a Google `values:batchGet` response body (valueRanges[0] = 'MPL - Sellable'!A2:F,
  * valueRanges[1] = 'MPL - SMU'!A2:F), for a DAM with no Google credential. No network call is made.
@@ -126,9 +133,24 @@ function pr_bag_print_match_summary(array $stats, string $indent = ''): void
     $ignored = (array)($stats['ignored_seeds'] ?? []);
     printf("%sseeds %d (ignored %d), competitors %d, cutouts scored %d\n", $indent, (int)($stats['seeds'] ?? 0),
            count($ignored), (int)($stats['competitors'] ?? 0), (int)($stats['considered'] ?? 0));
-    printf("%s  opened %d, updated %d, closed %d, blocked %d (suggestions only; a person's Accept writes the tags)\n",
+    printf("%s  opened %d, updated %d, closed %d, blocked %d\n",
            $indent, (int)($stats['opened'] ?? 0), (int)($stats['updated'] ?? 0), (int)($stats['closed'] ?? 0),
            (int)($stats['blocked'] ?? 0));
+    $auto = (string)($stats['auto'] ?? 'off');
+    if ($auto === 'off') {
+        printf("%s  auto-apply is OFF: suggestions only, a person's Accept writes the tags\n", $indent);
+    } elseif ($auto === '' && (string)($stats['auto_run'] ?? '') === '') {
+        printf("%s  would auto-apply %d (dry run: nothing written, no run to undo)\n", $indent, (int)($stats['auto_applied'] ?? 0));
+    } elseif ($auto === '') {
+        printf("%s  auto-applied %d, left for review %d (run %s; undo with --undo-bag-matches --run=%s)\n", $indent,
+               (int)($stats['auto_applied'] ?? 0), (int)($stats['auto_not_applied'] ?? 0), $stats['auto_run'] ?? '', $stats['auto_run'] ?? '');
+    } else {
+        printf("%s  auto-apply is ON but REFUSED (%s): nothing was written unattended\n", $indent,
+               $auto === 'report_error' ? 'the safety report did not finish' : 'the safety report did not pass');
+        foreach ((array)($stats['auto_reasons'] ?? []) as $why) {
+            printf("%s    %s\n", $indent, $why);
+        }
+    }
     foreach ($ignored as $i) {
         printf("%s  ignored seed %d (resource %d): %s\n", $indent, $i['ref'], $i['resource'], $i['reason']);
     }
@@ -136,8 +158,9 @@ function pr_bag_print_match_summary(array $stats, string $indent = ''): void
         printf("%s  superseded %d open suggestions (cutout gone or re-cut, or no usable seed)\n", $indent, (int)$stats['superseded']);
     }
     foreach ((array)($stats['stale_applied'] ?? []) as $a) {
-        printf("%s  accepted match %d (resource %d) came from seed %d, which has since been re-answered; its tags stay\n",
-               $indent, $a['match'], $a['resource'], $a['seed_ref']);
+        printf("%s  applied match %d (resource %d) came from seed %d, which has since been re-answered; %s\n",
+               $indent, $a['match'], $a['resource'], $a['seed_ref'],
+               empty($a['unattended']) ? 'accepted by a person, its tags stay' : sprintf('written unattended, see --undo-bag-matches --match=%d', $a['match']));
     }
     foreach (['missing_features' => 'cutouts with no features yet', 'stale' => 'matches not opened, what they said was no longer true',
               'dropped_features' => 'stale feature rows dropped',
@@ -760,6 +783,44 @@ switch ($mode) {
         fwrite(STDERR, "Nothing written (read-only).\n");
         exit($report['error'] === null ? 0 : 1);
 
+    case '--undo-bag-matches':
+        # No selector would mean the whole library, so a missing or mistyped argument stops, never widens the undo.
+        $undo_sel = [];
+        foreach (array_slice($modes, 1) as $arg) {
+            if ($arg === '--dry-run') {
+                continue;
+            }
+            # A repeated selector (--run=A --run=B) stops too, rather than silently taking the last one.
+            if ((!preg_match('/^--(run)=([0-9]{14}-[0-9a-f]{6})$/', $arg, $um) && !preg_match('/^--(match|resource)=([1-9]\d*)$/', $arg, $um))
+                || isset($undo_sel[$um[1]])) {
+                $undo_sel = null;
+                break;
+            }
+            $undo_sel[$um[1]] = $um[2];
+        }
+        if ($undo_sel === null || count($undo_sel) !== 1) {
+            fwrite(STDERR, "Usage: --undo-bag-matches (--run=ID | --match=N | --resource=N) [--dry-run]\n");
+            exit(1);
+        }
+        $stats = $pr_cli_run(fn() => pr_bag_undo_matches($dry_run, $undo_sel['run'] ?? null,
+            isset($undo_sel['match']) ? (int)$undo_sel['match'] : null, isset($undo_sel['resource']) ? (int)$undo_sel['resource'] : null));
+        if ($stats === null) {
+            exit(0);
+        }
+        if (!empty($stats['disabled_reason'])) {
+            fwrite(STDERR, 'product_recognition: ' . pr_bag_disabled_text($stats['disabled_reason']) . "; nothing undone.\n");
+            exit(1);
+        }
+        printf("Undo bag matches%s: %d match(es) on %d photo(s), nodes removed %d, kept (still relied on) %d, already gone %d\n",
+               $dry_run ? ' (dry run)' : '', $stats['matches'], $stats['photos'], $stats['nodes_removed'], $stats['kept'], $stats['already_gone']);
+        if ($stats['half_applied'] !== []) {
+            printf("  %d half-applied match(es) not undone (ref %s): check them by hand\n", count($stats['half_applied']), implode(', ', $stats['half_applied']));
+        }
+        if ($dry_run) {
+            echo "\nDRY RUN - nothing written.\n";
+        }
+        break;
+
     case '--all':
         $result = pr_run_all();
         if (!empty($result['locked'])) {
@@ -810,7 +871,7 @@ switch ($mode) {
 
     case '--help':
     case '-h':
-        fwrite(STDOUT, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--regions-backfill|--regions-recut-studio|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report [--values-file=FILE] [--dry-run]\n");
+        fwrite(STDOUT, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--regions-backfill|--regions-recut-studio|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report|--undo-bag-matches [--values-file=FILE] [--dry-run]\n");
         break;
 
     case '--sheet':
@@ -868,6 +929,6 @@ switch ($mode) {
 
     default:
         fwrite(STDERR, "Unknown mode: $mode\n");
-        fwrite(STDERR, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--regions-backfill|--regions-recut-studio|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report [--values-file=FILE] [--dry-run]\n");
+        fwrite(STDERR, "product_recognition_cli.php --report|--references|--catalog|--paths|--backfill|--calibrate|--classify|--disagreement|--colorway-accuracy|--colorway-projection|--colorway-crops|--colorway-color|--regions|--regions-backfill|--regions-recut-studio|--migrate-family|--all|--accept-certain|--sheet|--studio-seed|--cutout-features|--import-bag-tags=FILE|--bag-match|--bag-match-report|--undo-bag-matches [--values-file=FILE] [--dry-run]\n");
         exit(1);
 }

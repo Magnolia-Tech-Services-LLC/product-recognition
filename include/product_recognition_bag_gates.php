@@ -24,11 +24,11 @@ const PR_BAG_MAX_ATTEMPTS = 3;
 const PR_BAG_REBIND_IOU = 0.9;
 
 /**
- * Settings with their spec defaults. Nothing here writes to a photo: a person's Accept is the
- * only writer.
+ * Settings with their spec defaults. A person's Accept writes tags; the nightly pass writes only when
+ * auto_apply is on (default off) and the safety report passes (pr_bag_auto_permit).
  *
  * @param array<string,mixed>|null $source defaults to the plugin globals
- * @return array{colorway_sim:float,colorway_margin:float,product_sim:float,product_margin:float,review_floor:float,copy_segments:list<string>,batch:int,report_min_hidden:int}
+ * @return array{colorway_sim:float,colorway_margin:float,product_sim:float,product_margin:float,review_floor:float,copy_segments:list<string>,batch:int,report_min_hidden:int,auto_apply:bool}
  */
 function pr_bag_config(?array $source = null): array
 {
@@ -53,6 +53,8 @@ function pr_bag_config(?array $source = null): array
         'copy_segments' => array_values($copy),
         'batch' => max(1, (int)($g['product_recognition_bag_batch'] ?? 2000)),
         'report_min_hidden' => max(1, (int)($g['product_recognition_bag_report_min_hidden'] ?? 50)),
+        # Off unless set to exactly true (#37). The classify pass's own product_recognition_auto_apply never turns it on.
+        'auto_apply' => ($g['product_recognition_bag_auto_apply'] ?? false) === true,
     ];
 }
 
@@ -111,6 +113,8 @@ function pr_bag_table_definitions(): array
             state varchar(10) NOT NULL DEFAULT 'open',
             name_written varchar(255) NOT NULL DEFAULT '',
             colorway_written varchar(255) NOT NULL DEFAULT '',
+            auto_run varchar(32) NOT NULL DEFAULT '',
+            kept_written varchar(255) NOT NULL DEFAULT '',
             decided_by int DEFAULT NULL,
             decided_at datetime DEFAULT NULL,
             created datetime DEFAULT CURRENT_TIMESTAMP,
@@ -120,6 +124,23 @@ function pr_bag_table_definitions(): array
             KEY bag_match_seed (seed_ref)
         $tail",
     ];
+}
+
+/**
+ * Columns added after a table first shipped, with their definitions exactly as in
+ * pr_bag_table_definitions(). pr_bag_ensure_columns adds them to a table created before them.
+ *  - auto_run:     the nightly run that wrote the match unattended ('' for a person's Accept); undo by run.
+ *  - kept_written: on an undone match, the nodes it wrote that the undo had to leave (something live still
+ *                  relied on them); a later undo on the photo checks them again (#37).
+ *
+ * @return array<string,array<string,string>> table => column => definition
+ */
+function pr_bag_added_columns(): array
+{
+    return ['product_bag_match' => [
+        'auto_run' => "varchar(32) NOT NULL DEFAULT ''",
+        'kept_written' => "varchar(255) NOT NULL DEFAULT ''",
+    ]];
 }
 
 /** Case, punctuation and spacing folded away, as pr_fold_label does for node names. */
@@ -326,10 +347,13 @@ function pr_bag_feature_state(?array $row): string
  * @param array<string,mixed>|null $feature the current feature row of the cutout the seed binds to
  * @param array<int,string> $products product leaves
  * @param array<int,string> $colorways colorway leaves
+ * @param list<array<string,mixed>> $auto_written the photo's applied matches that the nightly pass wrote
+ *        unattended (resource, region_index, file_checksum, bbox, name_node, colorway_node)
  * @return array{reason:string,region:?int} reason is '' when usable, else node_gone, resource_gone, file_changed,
- *         no_cutout_overlaps, features_pending, features_failed or cutout_unusable
+ *         no_cutout_overlaps, auto_written, features_pending, features_failed or cutout_unusable
  */
-function pr_bag_seed_reason(array $tag, ?array $now, ?array $feature, array $products, array $colorways): array
+function pr_bag_seed_reason(array $tag, ?array $now, ?array $feature, array $products, array $colorways,
+                            array $auto_written = []): array
 {
     $out = static fn(string $reason, ?int $region = null): array => ['reason' => $reason, 'region' => $region];
     if (!isset($products[(int)$tag['name_node']]) || !isset($colorways[(int)$tag['colorway_node']])) {
@@ -345,6 +369,9 @@ function pr_bag_seed_reason(array $tag, ?array $now, ?array $feature, array $pro
     if ($region === null) {
         return $out('no_cutout_overlaps');
     }
+    if (pr_bag_seed_from_auto($tag, $region, $now, $auto_written)) {
+        return $out('auto_written', $region);
+    }
     $state = pr_bag_feature_state($feature);
     if ($state === 'retry') {
         return $out('features_pending', $region);
@@ -353,6 +380,30 @@ function pr_bag_seed_reason(array $tag, ?array $now, ?array $feature, array $pro
         return $out('features_failed', $region);
     }
     return (string)$feature['status'] !== 'ok' ? $out('cutout_unusable', $region) : $out('', $region);
+}
+
+/**
+ * Whether a seed only repeats what the nightly pass wrote unattended on the same cutout (#37): an
+ * auto-applied match bound to the seed's cutout (file checksum + box) with the same Colorway, and the same
+ * Product when the match had one. Such a seed is ignored, so an automatic tag never becomes a seed and an
+ * error cannot spread. Scoped to the cutout: a person's seed on another bag of the photo still counts.
+ *
+ * @param array<string,mixed> $tag
+ * @param array{file_checksum:string,bboxes:array} $now
+ * @param list<array<string,mixed>> $auto_written
+ */
+function pr_bag_seed_from_auto(array $tag, int $region, array $now, array $auto_written): bool
+{
+    foreach ($auto_written as $m) {
+        if ((int)$m['colorway_node'] !== (int)$tag['colorway_node']
+            || ($m['name_node'] !== null && (int)$m['name_node'] !== (int)$tag['name_node'])) {
+            continue;
+        }
+        if ((string)$m['file_checksum'] === $now['file_checksum'] && pr_bag_bind_row($m, $now) === $region) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /** Whether Accept may still stand on a seed with this reason: usable, or only waiting for its features. */
@@ -823,6 +874,146 @@ function pr_bag_accept_recovery(?array $row): string
         return $row['decided_at_set'] ? 'completed' : 'reopen';
     }
     return 'clean';
+}
+
+/**
+ * The nodes a photo's live applied matches stand on: what each wrote, and the Product and Colorway (with
+ * their ancestors) it stands for even when it wrote nothing because they were already there. Accept's
+ * recovery and --undo-bag-matches both take this set, so neither removes a node a live match relies on.
+ *
+ * @param list<array{name_node:int|string|null,colorway_node:int|string,name_written:string,colorway_written:string}> $applied
+ * @param callable(int):list<int> $product_nodes a Product leaf and what applying it adds (pr_nodes_to_apply)
+ * @param callable(int):list<int> $colorway_nodes a Colorway leaf and its ancestors
+ * @return list<int>
+ */
+function pr_bag_relied_on(array $applied, callable $product_nodes, callable $colorway_nodes): array
+{
+    $out = [];
+    foreach ($applied as $row) {
+        $out = array_merge(
+            $out, pr_bag_csv_ids((string)$row['name_written']), pr_bag_csv_ids((string)$row['colorway_written']),
+            $row['name_node'] === null ? [] : $product_nodes((int)$row['name_node']),
+            $colorway_nodes((int)$row['colorway_node'])
+        );
+    }
+    return array_values(array_unique(array_map('intval', $out)));
+}
+
+/**
+ * Everything an undo must leave on a photo, before ancestors: what the live applied matches rely on
+ * (pr_bag_relied_on), each person's seed there (Product and Colorway with ancestors), and every Product a
+ * person accepted from the classify suggestions on the photo, at any time. No time filter: a match wrote only
+ * nodes that were absent, so protecting more can only keep a tag, never remove one.
+ *
+ * @param list<array<string,mixed>> $live applied matches that stay
+ * @param list<array{name_node:int|string,colorway_node:int|string}> $seeds
+ * @param list<int> $accepted_products model_node of accepted product_suggestion rows
+ * @param callable(int):list<int> $product_nodes
+ * @param callable(int):list<int> $colorway_nodes
+ * @return list<int>
+ */
+function pr_bag_undo_protect(array $live, array $seeds, array $accepted_products, callable $product_nodes, callable $colorway_nodes): array
+{
+    $out = pr_bag_relied_on($live, $product_nodes, $colorway_nodes);
+    foreach ($seeds as $seed) {
+        $out = array_merge($out, $product_nodes((int)$seed['name_node']), $colorway_nodes((int)$seed['colorway_node']));
+    }
+    foreach ($accepted_products as $node) {
+        $out = array_merge($out, $product_nodes((int)$node));
+    }
+    return array_values(array_unique(array_map('intval', $out)));
+}
+
+/**
+ * Whether the nightly pass may write this run (#37): the setting is on, and the safety report
+ * (pr_bag_report, run this night on the reviewed bags) finished without error and met the enable condition.
+ * A report that stopped (service down, competitor pool refused over the cap, too few seeds) is a refusal.
+ *
+ * @param array{error:?string,verdict:array{ok:bool,reasons:list<string>}}|null $report null when it was not run
+ * @return string '' when writing may run, else 'off', 'report_error' or 'report_not_met'
+ */
+function pr_bag_auto_permit(array $cfg, ?array $report): string
+{
+    if (empty($cfg['auto_apply'])) {
+        return 'off';
+    }
+    if ($report === null || ($report['error'] ?? null) !== null) {
+        return 'report_error';
+    }
+    return !empty($report['verdict']['ok']) ? '' : 'report_not_met';
+}
+
+/**
+ * Whether one match may be written without a person, on the photo as it is now: its numbers pass the
+ * strict gate, and pr_bag_auto_ok holds (photo shape, shoot, the seed's product not withheld).
+ *
+ * @param array{name_node:int|string|null,similarity:float|string,margin:float|string|null,same_shoot:bool|int|string} $m
+ * @param array{products:list<int>,colorways:list<int>,cutouts:int} $photo
+ * @param array<int,true> $withheld
+ */
+function pr_bag_auto_write_ok(array $m, array $photo, int $seed_product, array $cfg, array $withheld = []): bool
+{
+    $gate = $m['name_node'] === null ? 'colorway' : 'pair';
+    return pr_bag_gate_passes($gate, (float)$m['similarity'], $m['margin'] === null ? null : (float)$m['margin'], $cfg)
+        && pr_bag_auto_ok($gate, $photo, $seed_product, (bool)(int)$m['same_shoot'], $withheld);
+}
+
+/**
+ * --undo-bag-matches for one photo, as a set. Pure; the caller reads the facts under the photo's lock.
+ *
+ * Candidates: every node the matches being undone wrote, plus what earlier undos on the photo had to keep
+ * (their kept remainder, never their original lists: a node a person put back by hand after an undo
+ * removed it is not ours any more). A candidate is removed only when it is on the photo now, no live
+ * (auto or accepted) match or seed on the photo relies on it ($protect), and it is not an ancestor of a
+ * leaf that stays. What is kept is handed back per row, so a later undo checks it again and nothing is
+ * orphaned when matches are undone one at a time.
+ *
+ * Nodes a match wrote were absent from the photo before it wrote them, so a tag a person applied by hand
+ * before the match is never a candidate.
+ *
+ * @param array<int,list<int>> $undoing ref => nodes it wrote (name_written + colorway_written)
+ * @param array<int,list<int>> $owed ref => nodes an earlier undo of that row kept
+ * @param list<int> $present candidate nodes on the photo now
+ * @param list<int> $protect nodes the photo's live matches and seeds rely on
+ * @param list<int> $photo_leaves leaf nodes on the photo now
+ * @param callable(int):list<int> $ancestors a node and its ancestors
+ * @return array{remove:list<int>,kept:array<int,list<int>>,already_gone:list<int>,protected:list<int>}
+ */
+function pr_bag_undo_plan(array $undoing, array $owed, array $present, array $protect, array $photo_leaves, callable $ancestors): array
+{
+    $norm = static fn(array $ids): array => array_values(array_unique(array_map('intval', $ids)));
+    $present = $norm($present);
+    $by_row = [];
+    foreach ($undoing as $ref => $ids) {
+        $by_row[(int)$ref] = $norm($ids);
+    }
+    foreach ($owed as $ref => $ids) {
+        $by_row[(int)$ref] = $norm(array_merge($by_row[(int)$ref] ?? [], $ids));
+    }
+    $all = $by_row === [] ? [] : $norm(array_merge(...array_values($by_row)));
+    $there = array_values(array_intersect($all, $present));
+    $guarded = array_values(array_intersect($there, $norm($protect)));
+    $remove = array_values(array_diff($there, $guarded));
+    # A Product or Colorway that is the parent of a leaf staying on the photo stays too.
+    $stay = [];
+    foreach (array_diff($norm($photo_leaves), $remove) as $leaf) {
+        foreach ($ancestors((int)$leaf) as $node) {
+            $stay[(int)$node] = true;
+        }
+    }
+    $parents = array_values(array_filter($remove, static fn(int $n): bool => isset($stay[$n])));
+    $remove = array_values(array_diff($remove, $parents));
+    $left = array_values(array_diff($there, $remove));
+    $kept = [];
+    foreach ($by_row as $ref => $ids) {
+        $kept[$ref] = array_values(array_intersect($ids, $left));
+    }
+    return [
+        'remove' => $remove,
+        'kept' => $kept,
+        'already_gone' => array_values(array_diff($all, $present)),
+        'protected' => $norm(array_merge($guarded, $parents)),
+    ];
 }
 
 /** @return list<int> */
