@@ -1022,6 +1022,49 @@ function pr_bag_auto_write_ok(array $m, array $photo, int $seed_product, array $
 }
 
 /**
+ * Dry-run check matching pr_bag_accept_match()'s own auto-apply gates on the photo as it is now,
+ * carrying forward tags that earlier dry-run auto-applies on the same photo would already have added.
+ *
+ * Pure: never writes to the database. Returns whether this match would actually be auto-applied and
+ * the updated simulated additions for the photo.
+ *
+ * @param array{status:string,reason?:string,plan?:?array,photo?:?array{products:list<int>,colorways:list<int>,cutouts:int},seed?:?array{name_node:int|string}} $check pr_bag_pre_write() result
+ * @param array{name_node:int|string|null,colorway_node:int|string,similarity:float|string,margin:float|string|null,same_shoot:bool|int|string} $m
+ * @param array{products:list<int>,colorways:list<int>} $added nodes earlier dry-run writes would have added to this photo
+ * @param array<string,mixed> $cfg
+ * @param array<int,true> $withheld
+ * @return array{ok:bool,added:array{products:list<int>,colorways:list<int>}}
+ */
+function pr_bag_dry_auto_check(array $check, array $m, array $added, array $cfg, array $withheld = []): array
+{
+    $base = [
+        'products' => array_values(array_unique(array_map('intval', $added['products'] ?? []))),
+        'colorways' => array_values(array_unique(array_map('intval', $added['colorways'] ?? []))),
+    ];
+    if (($check['status'] ?? '') !== 'ok' || !is_array($check['photo'] ?? null) || !is_array($check['seed'] ?? null)) {
+        return ['ok' => false, 'added' => $base];
+    }
+    $photo = $check['photo'];
+    $photo['products'] = array_values(array_unique(array_merge(array_map('intval', $photo['products']), $base['products'])));
+    $photo['colorways'] = array_values(array_unique(array_merge(array_map('intval', $photo['colorways']), $base['colorways'])));
+    $seed_product = (int)$check['seed']['name_node'];
+    $name_node = $m['name_node'] === null ? null : (int)$m['name_node'];
+    $colorway_node = (int)$m['colorway_node'];
+    $plan = pr_bag_write_plan($photo, $name_node, $colorway_node, $seed_product);
+    if ($plan['blocked'] !== '' || !pr_bag_auto_write_ok($m, $photo, $seed_product, $cfg, $withheld)) {
+        return ['ok' => false, 'added' => $base];
+    }
+    $next = $base;
+    if ($plan['add_name'] && $name_node !== null && !in_array($name_node, $next['products'], true)) {
+        $next['products'][] = $name_node;
+    }
+    if ($plan['add_colorway'] && !in_array($colorway_node, $next['colorways'], true)) {
+        $next['colorways'][] = $colorway_node;
+    }
+    return ['ok' => true, 'added' => $next];
+}
+
+/**
  * --undo-bag-matches for one photo, as a set. Pure; the caller reads the facts under the photo's lock.
  *
  * Candidates: every node the matches being undone wrote, plus what earlier undos on the photo had to keep
@@ -1041,6 +1084,8 @@ function pr_bag_auto_write_ok(array $m, array $photo, int $seed_product, array $
  * @param list<int> $photo_leaves leaf nodes on the photo now
  * @param callable(int):list<int> $ancestors a node and its ancestors
  * @return array{remove:list<int>,kept:array<int,list<int>>,already_gone:list<int>,protected:list<int>}
+ *         protected lists only nodes newly kept by this undo (deduplicated across $undoing and excluding
+ *         nodes already in $owed from an earlier undo, which stay in kept without being counted again).
  */
 function pr_bag_undo_plan(array $undoing, array $owed, array $present, array $protect, array $photo_leaves, callable $ancestors): array
 {
@@ -1050,9 +1095,13 @@ function pr_bag_undo_plan(array $undoing, array $owed, array $present, array $pr
     foreach ($undoing as $ref => $ids) {
         $by_row[(int)$ref] = $norm($ids);
     }
+    $owed_ids = [];
     foreach ($owed as $ref => $ids) {
-        $by_row[(int)$ref] = $norm(array_merge($by_row[(int)$ref] ?? [], $ids));
+        $norm_ids = $norm($ids);
+        $owed_ids = array_merge($owed_ids, $norm_ids);
+        $by_row[(int)$ref] = $norm(array_merge($by_row[(int)$ref] ?? [], $norm_ids));
     }
+    $owed_ids = $norm($owed_ids);
     $all = $by_row === [] ? [] : $norm(array_merge(...array_values($by_row)));
     $there = array_values(array_intersect($all, $present));
     $guarded = array_values(array_intersect($there, $norm($protect)));
@@ -1075,7 +1124,7 @@ function pr_bag_undo_plan(array $undoing, array $owed, array $present, array $pr
         'remove' => $remove,
         'kept' => $kept,
         'already_gone' => array_values(array_diff($all, $present)),
-        'protected' => $norm(array_merge($guarded, $parents)),
+        'protected' => array_values(array_diff($norm(array_merge($guarded, $parents)), $owed_ids)),
     ];
 }
 
