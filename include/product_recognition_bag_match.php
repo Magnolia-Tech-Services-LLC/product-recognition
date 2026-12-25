@@ -1353,7 +1353,6 @@ function pr_bag_load_competitors(array $seed_resources, array $cfg, array $seeds
     $cw_field = (int)$GLOBALS['product_recognition_colorway_field'];
     $out = [];
     $after = 0;
-    $dry_added = [];
     while (true) {
         $rows = ps_query(
             "SELECT f.ref, f.resource, f.region_index, f.file_checksum, f.bbox, f.mask_mtime, r.file_checksum AS current_checksum
@@ -1650,6 +1649,14 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
         }
         $ids = array_values(array_unique(array_map(static fn(array $q): int => $q['resource'], $queries)));
         $states = pr_bag_load_photo_states($ids);
+        if ($dry_run && $dry_added !== []) {
+            foreach ($ids as $id) {
+                if (isset($dry_added[$id])) {
+                    $states[$id]['products'] = array_values(array_unique(array_merge($states[$id]['products'], $dry_added[$id]['products'])));
+                    $states[$id]['colorways'] = array_values(array_unique(array_merge($states[$id]['colorways'], $dry_added[$id]['colorways'])));
+                }
+            }
+        }
         $shoots = pr_bag_load_shoots($ids, $cfg);
         foreach ($queries as &$q) {
             $q['shoot'] = $shoots[$q['resource']] ?? '';
@@ -1744,6 +1751,7 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
  * writes a tag to a photo (the caller may then hand the open row to pr_bag_accept_match).
  *
  * @param array<string,mixed> $stats
+ * @param array<string,mixed>|null $dry_check when $dry_run is true on an insert, populated with the read-only pr_bag_pre_write() result
  * @return int the open row this left for the cutout (inserted or updated), 0 when none
  */
 function pr_bag_enact(array $decision, array $query, bool $dry_run, array &$stats, ?array &$dry_check = null): int
