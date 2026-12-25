@@ -258,6 +258,24 @@ pr_check("auto write: the strict gate and pr_bag_auto_ok on the photo now, never
                                  ['products' => [7], 'colorways' => [], 'cutouts' => 1], 7, $bag_cfg)
          && !pr_bag_auto_write_ok(['name_node' => null, 'similarity' => 0.86, 'margin' => null, 'same_shoot' => 0],
                                   ['products' => [7], 'colorways' => [], 'cutouts' => 1], 7, $bag_cfg));
+$bag_dry_check_ok = ['status' => 'ok', 'photo' => $bag_empty_photo, 'seed' => ['name_node' => 7]];
+$bag_dry_m1 = ['name_node' => 7, 'colorway_node' => 3, 'similarity' => 0.95, 'margin' => 0.2, 'same_shoot' => true];
+$bag_dry_m2_diff = ['name_node' => 8, 'colorway_node' => 4, 'similarity' => 0.95, 'margin' => 0.2, 'same_shoot' => true];
+$bag_dry_m2_same = ['name_node' => 7, 'colorway_node' => 4, 'similarity' => 0.95, 'margin' => 0.2, 'same_shoot' => true];
+$bag_dry_r1 = pr_bag_dry_auto_check($bag_dry_check_ok, $bag_dry_m1, ['products' => [], 'colorways' => []], $bag_cfg);
+$bag_dry_r2_diff = pr_bag_dry_auto_check(['status' => 'ok', 'photo' => $bag_empty_photo, 'seed' => ['name_node' => 8]], $bag_dry_m2_diff, $bag_dry_r1['added'], $bag_cfg);
+$bag_dry_r2_same = pr_bag_dry_auto_check($bag_dry_check_ok, $bag_dry_m2_same, $bag_dry_r1['added'], $bag_cfg);
+pr_check("dry auto check (#56): refuses non-ok pre-write (blocked/gone/failed), withheld products, and second cutouts whose product conflicts with an earlier dry-run write on the same photo",
+         $bag_dry_r1['ok'] === true && $bag_dry_r1['added'] === ['products' => [7], 'colorways' => [3]]
+         && $bag_dry_r2_diff['ok'] === false && $bag_dry_r2_diff['added'] === ['products' => [7], 'colorways' => [3]]
+         && $bag_dry_r2_same['ok'] === true && $bag_dry_r2_same['added'] === ['products' => [7], 'colorways' => [3, 4]]
+         && pr_bag_dry_auto_check(['status' => 'blocked'] + $bag_dry_check_ok, $bag_dry_m1, ['products' => [], 'colorways' => []], $bag_cfg)['ok'] === false
+         && pr_bag_dry_auto_check(['status' => 'gone'] + $bag_dry_check_ok, $bag_dry_m1, ['products' => [], 'colorways' => []], $bag_cfg)['ok'] === false
+         && pr_bag_dry_auto_check(['status' => 'failed'] + $bag_dry_check_ok, $bag_dry_m1, ['products' => [], 'colorways' => []], $bag_cfg)['ok'] === false
+         && pr_bag_dry_auto_check($bag_dry_check_ok, $bag_dry_m1, ['products' => [], 'colorways' => []], $bag_cfg, [7 => true])['ok'] === false
+         && pr_bag_dry_auto_check(['status' => 'ok', 'photo' => ['products' => [7], 'colorways' => [], 'cutouts' => 2], 'seed' => ['name_node' => 7]],
+                                  ['name_node' => null, 'colorway_node' => 3, 'similarity' => 0.90, 'margin' => 0.15, 'same_shoot' => false],
+                                  ['products' => [], 'colorways' => []], $bag_cfg)['ok'] === false);
 
 # --- an automatic tag never becomes a seed ---------------------------------------------------------
 $bag_auto_row = ['resource' => 5, 'region_index' => 0, 'file_checksum' => 'abc', 'bbox' => '[0.1,0.1,0.5,0.9]', 'name_node' => 7, 'colorway_node' => 3];
@@ -308,8 +326,12 @@ $bag_hand = pr_bag_undo_plan([1 => [20, 21]], [], [20, 21], [], [21, 22], $bag_a
 pr_check("undo: a parent stays while a leaf under it stays (22, added by hand); the leaf the match wrote goes",
          $bag_hand['remove'] === [21] && $bag_hand['kept'] === [1 => [20]] && $bag_hand['protected'] === [20]);
 $bag_hand2 = pr_bag_undo_plan([2 => []], [1 => $bag_hand['kept'][1]], [20], [], [22], $bag_anc);
-pr_check("undo: the kept parent is checked again later and still stays under the hand-added leaf",
-         $bag_hand2['remove'] === [] && $bag_hand2['kept'][1] === [20]);
+pr_check("undo: the kept parent is checked again later, still stays under the hand-added leaf, and is not counted as kept a second time (#56)",
+         $bag_hand2['remove'] === [] && $bag_hand2['kept'][1] === [20] && $bag_hand2['protected'] === []);
+$bag_hand_next = pr_bag_undo_plan([2 => [11, 20]], [1 => [20]], [11, 20], [11], [11, 22], $bag_anc);
+pr_check("undo (#56): a later undo counts only newly kept nodes (not ones already owed from an earlier undo) and deduplicates overlapping undoing rows",
+         $bag_hand_next['protected'] === [11] && $bag_hand_next['kept'] === [2 => [11, 20], 1 => [20]]
+         && pr_bag_undo_plan([1 => [20, 21], 2 => [20, 21]], [], [20, 21], [20, 21], [21], $bag_anc)['protected'] === [20, 21]);
 # A undone earlier removed 21; a person put 21 back by hand. A's kept list is empty, so undoing B never touches it.
 $bag_back = pr_bag_undo_plan([2 => [11]], [1 => []], [11, 21], [], [11, 21], $bag_anc);
 pr_check("undo: a tag a person put back by hand after an undo is never a candidate again (only kept remainders are)",
@@ -323,9 +345,9 @@ $bag_PA = ['name_node' => 11, 'colorway_node' => 21, 'name_written' => '10,11', 
 $bag_PB = ['name_node' => 11, 'colorway_node' => 21, 'name_written' => '', 'colorway_written' => ''];
 $bag_ua = pr_bag_undo_plan([1 => [10, 11]], [], [10, 11], pr_bag_undo_protect([$bag_PB], [], [11], $bag_anc, $bag_anc), [11, 21], $bag_anc);
 $bag_ub = pr_bag_undo_plan([2 => []], [1 => $bag_ua['kept'][1]], [10, 11], pr_bag_undo_protect([], [], [11], $bag_anc, $bag_anc), [11, 21], $bag_anc);
-pr_check("undo: a Product a person accepted from classify (whenever) survives undoing A, then B, though B's undo time is later",
-         $bag_ua['remove'] === [] && $bag_ua['kept'] === [1 => [10, 11]]
-         && $bag_ub['remove'] === [] && $bag_ub['kept'][1] === [10, 11]
+pr_check("undo: a Product a person accepted from classify (whenever) survives undoing A, then B, though B's undo time is later, without recounting owed kept nodes (#56)",
+         $bag_ua['remove'] === [] && $bag_ua['kept'] === [1 => [10, 11]] && $bag_ua['protected'] === [10, 11]
+         && $bag_ub['remove'] === [] && $bag_ub['kept'][1] === [10, 11] && $bag_ub['protected'] === []
          && pr_bag_undo_plan([2 => []], [1 => [10, 11]], [10, 11], pr_bag_undo_protect([], [], [], $bag_anc, $bag_anc), [11], $bag_anc)['remove'] === [10, 11]);
 pr_check("undo protect: live matches, seeds (Product and Colorway) and accepted products, deduplicated",
          pr_bag_undo_protect([$bag_B], [['name_node' => 11, 'colorway_node' => 22]], [11], $bag_anc, $bag_anc) === [20, 21, 10, 11, 22]);
@@ -762,7 +784,7 @@ pr_check("wiring: Accept checks edit access, then in one transaction locks the p
          && !str_contains($bag_accept, 'pr_bag_gate_passes') && !str_contains($bag_accept, 'manual'));
 pr_check("wiring: Accept turns use_error_exception on and restores it, and every failure (throw, or a last step that matches no row) goes to pr_bag_accept_recover",
          preg_match('/use_error_exception.*?= true;.*?catch \(Throwable \$e\).*?pr_bag_accept_recover.*?finally.*?use_error_exception/s', $bag_accept) === 1
-         && preg_match('/SET decided_at = NOW\(\)\s*WHERE ref = \? AND state = .applied. AND decided_by = \? AND decided_at IS NULL.*?sql_affected_rows\(\) !== 1\)\s*\{\s*\$in_flight = false;\s*return pr_bag_accept_recover/s', $bag_accept) === 1);
+         && preg_match('/SET decided_at = NOW\(\)\s*WHERE ref = \? AND state = .applied. AND decided_by = \? AND decided_at IS NULL.*?sql_affected_rows\(\) !== 1\)\s*\{\s*pr_bag_accept_track\(null\);\s*return pr_bag_accept_recover/s', $bag_accept) === 1);
 $bag_recover = $bag_fn('pr_bag_accept_recover');
 pr_check("wiring: recovery re-reads the row after the rollback, never removes what another accepted match wrote or stands on, and only reopens a claim with no decision time",
          preg_match('/db_rollback_transaction.*?SELECT state, decided_at, decided_by FROM product_bag_match.*?pr_bag_accept_recovery\(/s', $bag_recover) === 1
@@ -851,7 +873,7 @@ pr_check("wiring: seeds' cutouts get their features first, every run, with their
          && preg_match('/\\$seed_phase = true;.*?if \\(\\$seed_phase\\) \\{.*?\\$pos = &\\$seed_pos;.*?\\} else \\{.*?\\$pos = &\\$cursor;/s', $bag_fn('pr_bag_backfill_features')) === 1
          && str_contains($bag_fn('pr_bag_backfill_features'), "'seed_computed'") && str_contains(file_get_contents(__DIR__ . '/product_recognition_cli.php'), 'seed_computed'));
 pr_check("wiring: the nightly pass opens nothing when the pre-write check could not be made ('failed'), in the live and the dry-run branch, and counts it",
-         preg_match("/pr_bag_pre_write\\(\\\$row\\)\\['status'\\];.*?'failed'.*?check_failed.*?pr_bag_pre_write\\(\\\$row, true\\)\\['status'\\];\\s*if \\(\\\$status === 'gone' \\|\\| \\\$status === 'failed'\\).*?db_rollback_transaction.*?return 0;/s", $bag_fn('pr_bag_enact')) === 1);
+         preg_match("/\\\$dry_check = pr_bag_pre_write\\(\\\$row\\);\\s*\\\$status = \\\$dry_check\\['status'\\];.*?'failed'.*?check_failed.*?pr_bag_pre_write\\(\\\$row, true\\)\\['status'\\];\\s*if \\(\\\$status === 'gone' \\|\\| \\\$status === 'failed'\\).*?db_rollback_transaction.*?return 0;/s", $bag_fn('pr_bag_enact')) === 1);
 pr_check("wiring: S1 the feature and match passes arm use_error_exception at the start, again after get_sysvar, and per page/cutout, so a SQL error throws into the finally that saves the cursor",
          str_contains($bag_fn('pr_bag_arm_exceptions'), "\$GLOBALS['use_error_exception'] = true")
          && preg_match("/pr_bag_arm_exceptions\\(\\);.*?get_sysvar\\('product_recognition_bag_feature_position'.*?pr_bag_arm_exceptions\\(\\);.*?foreach \\(\\\$rows as \\\$row\\) \\{\\s*pr_bag_arm_exceptions\\(\\);/s", $bag_fn('pr_bag_backfill_features')) === 1
@@ -917,9 +939,9 @@ pr_check("wiring: tags are written only by Accept or Save as seed bag (add-only)
          && !str_contains($bag_src('config/config.php'), 'bag_colorway_auto_apply') && !str_contains($bag_src('config/config.php'), 'bag_product_auto_apply')
          && !str_contains($bag_src('pages/apply.php'), 'pr_bag_save_tag'));
 $bag_run_fn = $bag_fn('pr_bag_run_match');
-pr_check("wiring (#37, #49): the pass writes only after its own competitor pool was accepted, the safety report ran and pr_bag_auto_permit said yes",
+pr_check("wiring (#37, #49, #56): the pass writes only after its own competitor pool was accepted, the safety report ran and pr_bag_auto_permit said yes; dry run checks the same read-only Accept gates including updates and per-photo additions",
          preg_match('/pr_bag_load_competitors\(.*?if \(\$competitors === null\) \{.*?return \$stats;.*?if \(\$cfg\[.auto_apply.\]\) \{\s*try \{\s*\$report = pr_bag_report\(.*?catch \(Throwable \$e\) \{.*?\$report = \[.error. => .*?\$stats\[.auto.\] = pr_bag_auto_permit\(\$cfg, \$report\);.*?if \(\$stats\[.auto.\] === .{2}\) \{\s*\$auto_run = /s', $bag_run_fn) === 1
-         && preg_match('/\$held = pr_bag_enact\(.*?if \(\$stats\[.auto.\] !== .{2} \|\| .*?pr_bag_auto_write_ok\(.*?continue;.*?if \(\$dry_run\) \{.*?continue;.*?pr_bag_accept_match\(\$held, 0, \$ignored_identity, \$auto_run, \$cfg, \$withheld\)/s', $bag_run_fn) === 1
+         && preg_match('/\$held = pr_bag_enact\(.*?if \(\$stats\[.auto.\] !== .{2} \|\| .*?pr_bag_auto_write_ok\(.*?continue;.*?if \(\$dry_run\) \{.*?\$decision\[.action.\] === .update..*?pr_bag_pre_write\(\$open_row\).*?pr_bag_dry_auto_check\(.*?\$dry_added\[.*?continue;.*?pr_bag_accept_match\(\$held, 0, \$ignored_identity, \$auto_run, \$cfg, \$withheld\)/s', $bag_run_fn) === 1
          && substr_count($bag_src('include/product_recognition_bag_match.php'), 'pr_bag_accept_match(') === 2);
 pr_check("wiring: an undone match is never suggested or written again (run's decided rows and the pre-write check count it as rejected)",
          str_contains($bag_run_fn, "state IN ('rejected','undone','applied','open')")
@@ -1043,10 +1065,57 @@ pr_check("wiring: a refused pool stops --bag-match before anything is written, a
 pr_check("wiring: the not-ready message names the CLI modes",
          preg_match('/product_recognition_bag_no_tables"\] = "[^"]*--cutout-features or --all/', $bag_src('languages/en.php')) === 1);
 
-pr_check("wiring: Accept sets the flag again before every write and has a shutdown handler that recovers an in-flight claim, disarmed on return",
-         substr_count($bag_accept, '$arm();') >= 10 && str_contains($bag_accept, 'register_shutdown_function(')
-         && preg_match('/if \(\$in_flight\) \{\s*\$in_flight = false;.*?pr_bag_accept_recover\(/s', $bag_accept) === 1
-         && substr_count($bag_accept, '$in_flight = false;') >= 6 && str_contains($bag_accept, "unset(\$GLOBALS['use_error_exception'])"));
+$bag_track = $bag_fn('pr_bag_accept_track');
+pr_check("wiring (#56): Accept sets the flag again before every write and uses one process-wide shutdown handler (pr_bag_accept_track), updated with planned nodes and disarmed on every exit",
+         substr_count($bag_accept, '$arm();') >= 10 && !str_contains($bag_accept, 'register_shutdown_function(')
+         && str_contains($bag_track, 'static $registered = false;') && str_contains($bag_track, 'register_shutdown_function(')
+         && preg_match('/if \(\$active !== null\) \{\s*\$flight = \$active;\s*\$active = null;.*?pr_bag_accept_recover\(/s', $bag_track) === 1
+         && preg_match('/pr_bag_accept_track\(\[.*?db_begin_transaction.*?\$colorway_missing = .*?pr_bag_accept_track\(\[.*?name_missing.*?colorway_missing.*?finally\s*\{\s*pr_bag_accept_track\(null\);/s', $bag_accept) === 1
+         && substr_count($bag_accept, 'pr_bag_accept_track(null);') >= 6 && str_contains($bag_accept, "unset(\$GLOBALS['use_error_exception'])"));
+# Runtime check of pr_bag_accept_track(): eval in an isolated namespace with spy register_shutdown_function and pr_bag_accept_recover.
+if (!function_exists('PrBagTrackTest\\pr_bag_accept_track')) {
+    eval('namespace PrBagTrackTest; '
+        . 'function &hooks(): array { static $h = []; return $h; } '
+        . 'function &recovers(): array { static $r = []; return $r; } '
+        . 'function register_shutdown_function(callable $fn): void { hooks()[] = $fn; } '
+        . 'function pr_bag_accept_recover(int $m, int $r, array $n, array $c, bool $a = false): string { '
+        . '  recovers()[] = [$m, $r, $n, $c, $a, !empty($GLOBALS["use_error_exception"])]; return "failed"; } '
+        . $bag_track . "\n}\n");
+}
+$bag_had_uee = array_key_exists('use_error_exception', $GLOBALS);
+$bag_prev_uee = $GLOBALS['use_error_exception'] ?? null;
+try {
+    $bag_recovers = &\PrBagTrackTest\recovers();
+    $bag_recovers = [];
+    for ($bag_i = 1; $bag_i <= 50; $bag_i++) {
+        \PrBagTrackTest\pr_bag_accept_track(['match_ref' => $bag_i, 'resource' => 100 + $bag_i, 'name_missing' => [], 'colorway_missing' => [], 'auto' => true]);
+        \PrBagTrackTest\pr_bag_accept_track(['match_ref' => $bag_i, 'resource' => 100 + $bag_i, 'name_missing' => [10], 'colorway_missing' => [20], 'auto' => true]);
+        \PrBagTrackTest\pr_bag_accept_track(null);
+    }
+    $bag_hooks = \PrBagTrackTest\hooks();
+    $bag_hooks[0]();      # disarmed: must be a no-op
+    $bag_noop_ok = $bag_recovers === [];
+    $GLOBALS['use_error_exception'] = false;
+    \PrBagTrackTest\pr_bag_accept_track(['match_ref' => 77, 'resource' => 500, 'name_missing' => [], 'colorway_missing' => [], 'auto' => true]);
+    \PrBagTrackTest\pr_bag_accept_track(['match_ref' => 77, 'resource' => 500, 'name_missing' => [10, 11], 'colorway_missing' => [20, 21], 'auto' => true]);
+    $bag_hooks[0]();      # simulated crash mid-write (auto)
+    $bag_hooks[0]();      # second call must be a no-op (slot cleared)
+    \PrBagTrackTest\pr_bag_accept_track(['match_ref' => 88, 'resource' => 600, 'name_missing' => [12], 'colorway_missing' => [], 'auto' => false]);
+    $bag_hooks[0]();      # simulated crash mid-write (person Accept)
+    pr_check("shutdown guard (#56): 50 accept cycles register exactly 1 shutdown handler, disarmed shutdown is a no-op, and mid-write crash recovers active auto or person write once",
+             count($bag_hooks) === 1 && $bag_noop_ok
+             && $bag_recovers === [
+                 [77, 500, [10, 11], [20, 21], true, true],
+                 [88, 600, [12], [], false, true],
+             ]);
+    unset($bag_recovers);
+} finally {
+    if ($bag_had_uee) {
+        $GLOBALS['use_error_exception'] = $bag_prev_uee;
+    } else {
+        unset($GLOBALS['use_error_exception']);
+    }
+}
 pr_check("wiring: the nightly bag stage sets the flag before each stage, and pr_run_all keeps last_run and the earlier summary for a bag stage that still exits",
          substr_count($bag_fn('pr_bag_nightly'), "\$GLOBALS['use_error_exception'] = true;") >= 3
          && preg_match('/set_sysvar\(.product_recognition_last_run.*?register_shutdown_function.*?pr_bag_nightly\(\)/s', $bag_src('include/product_recognition_functions.php')) === 1);

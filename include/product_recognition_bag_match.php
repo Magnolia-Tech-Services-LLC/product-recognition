@@ -1353,6 +1353,7 @@ function pr_bag_load_competitors(array $seed_resources, array $cfg, array $seeds
     $cw_field = (int)$GLOBALS['product_recognition_colorway_field'];
     $out = [];
     $after = 0;
+    $dry_added = [];
     while (true) {
         $rows = ps_query(
             "SELECT f.ref, f.resource, f.region_index, f.file_checksum, f.bbox, f.mask_mtime, r.file_checksum AS current_checksum
@@ -1611,6 +1612,7 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
     $seed_facts = array_map(static fn(array $s): array => ['product' => $s['product'], 'shoot' => $s['shoot']], $seeds);
 
     $after = 0;
+    $dry_added = [];
     while (true) {
         pr_bag_arm_exceptions();
         $cuts = pr_bag_load_cutout_page($after, $page, true, $last_ref);
@@ -1680,17 +1682,31 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
             # A row is opened only after pr_bag_pre_write on the database as it is then, not on what
             # this run read at its start.
             $left_open = $stats['opened'] + $stats['updated'];
-            $held = pr_bag_enact($decision, $q, $dry_run, $stats);
+            $dry_check = null;
+            $held = pr_bag_enact($decision, $q, $dry_run, $stats, $dry_check);
             $m = $decision['match'];
             if ($stats['auto'] !== '' || $m === null || $decision['blocked'] !== '' || !in_array($decision['action'], ['insert', 'update'], true)
                 || !pr_bag_auto_write_ok($m, $states[$q['resource']], (int)($seeds[$m['seed_ref']]['product'] ?? 0), $cfg, $withheld)) {
                 continue;
             }
             if ($dry_run) {
-                # Would be written, when the dry run's pre-write check left a row open (a stale or failed check opens
-                # nothing); the Accept's own check is not run in a dry run.
-                if ($stats['opened'] + $stats['updated'] > $left_open) {
+                # Run the same read-only pre-write and auto-apply checks pr_bag_accept_match would enforce
+                # (without writing), carrying forward tags earlier dry-run auto-applies on this photo would add.
+                if ($stats['opened'] + $stats['updated'] <= $left_open) {
+                    continue;
+                }
+                if ($decision['action'] === 'update') {
+                    $open_row = ps_query("SELECT * FROM product_bag_match WHERE ref = ? AND state = 'open'", ['i', (int)$decision['open_ref']])[0] ?? null;
+                    $dry_check = $open_row === null ? null : pr_bag_pre_write($open_row);
+                }
+                $sim = PHP_SAPI === 'cli' && $dry_check !== null
+                    ? pr_bag_dry_auto_check($dry_check, $m, $dry_added[$q['resource']] ?? ['products' => [], 'colorways' => []], $cfg, $withheld)
+                    : ['ok' => false, 'added' => $dry_added[$q['resource']] ?? ['products' => [], 'colorways' => []]];
+                if ($sim['ok']) {
+                    $dry_added[$q['resource']] = $sim['added'];
                     $stats['auto_applied']++;
+                } else {
+                    $stats['auto_not_applied']++;
                 }
                 continue;
             }
@@ -1730,8 +1746,9 @@ function pr_bag_run_match(bool $dry_run = false, int $page = 300): array
  * @param array<string,mixed> $stats
  * @return int the open row this left for the cutout (inserted or updated), 0 when none
  */
-function pr_bag_enact(array $decision, array $query, bool $dry_run, array &$stats): int
+function pr_bag_enact(array $decision, array $query, bool $dry_run, array &$stats, ?array &$dry_check = null): int
 {
+    $dry_check = null;
     $action = $decision['action'];
     if ($action === 'none') {
         return 0;
@@ -1761,7 +1778,8 @@ function pr_bag_enact(array $decision, array $query, bool $dry_run, array &$stat
     $row = ['resource' => $query['resource'], 'region_index' => $query['region_index'], 'file_checksum' => $query['checksum'],
             'bbox' => $bbox, 'seed_ref' => $m['seed_ref'], 'name_node' => $m['name_node'], 'colorway_node' => $m['colorway_node']];
     if ($dry_run) {
-        $status = pr_bag_pre_write($row)['status'];
+        $dry_check = pr_bag_pre_write($row);
+        $status = $dry_check['status'];
         if ($status === 'gone') {
             $stats['stale']++;
         } elseif ($status === 'failed') {
@@ -1923,6 +1941,38 @@ function pr_bag_seed_mask_readable(array $seed): bool
 }
 
 /**
+ * Shared crash-recovery shutdown slot for pr_bag_accept_match. Registers at most one PHP shutdown
+ * handler per process instead of a new closure per write (so a nightly auto-apply batch does not pile
+ * up thousands of closures in memory). Passing state arms or updates recovery for the active write;
+ * passing null disarms it and releases all references.
+ *
+ * @param array{match_ref:int,resource:int,name_missing:list<int>,colorway_missing:list<int>,auto:bool}|null $state
+ */
+function pr_bag_accept_track(?array $state): void
+{
+    static $registered = false;
+    static $active = null;
+    $active = $state;
+    if ($state !== null && !$registered) {
+        $registered = true;
+        register_shutdown_function(static function () use (&$active): void {
+            if ($active !== null) {
+                $flight = $active;
+                $active = null;
+                $GLOBALS['use_error_exception'] = true;
+                pr_bag_accept_recover(
+                    $flight['match_ref'],
+                    $flight['resource'],
+                    $flight['name_missing'],
+                    $flight['colorway_missing'],
+                    $flight['auto']
+                );
+            }
+        });
+    }
+}
+
+/**
  * A person's Accept: write an open match to its photo. Add the Name and Colorway nodes that are
  * missing, nothing else. This is the only code that writes a tag for a match.
  *
@@ -1989,18 +2039,10 @@ function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed =
     $arm();
     $name_missing = [];
     $colorway_missing = [];
-    # If the request ends in the middle (an exit nothing can catch), the shutdown handler does what the catch
-    # below would have done. It is disarmed when this call returns, so it never runs after a normal end.
-    $in_flight = false;
-    register_shutdown_function(static function () use (&$in_flight, $match_ref, $resource, &$name_missing, &$colorway_missing, $auto): void {
-        if ($in_flight) {
-            $in_flight = false;
-            $GLOBALS['use_error_exception'] = true;
-            pr_bag_accept_recover($match_ref, $resource, $name_missing, $colorway_missing, $auto);
-        }
-    });
+    # If the request ends in the middle (an exit nothing can catch), the single process-wide shutdown
+    # handler recovers the active write. Clearing the slot on return leaves nothing retained in memory.
     try {
-        $in_flight = true;
+        pr_bag_accept_track(['match_ref' => $match_ref, 'resource' => $resource, 'name_missing' => [], 'colorway_missing' => [], 'auto' => $auto]);
         $arm();
         db_begin_transaction('pr_bag_accept');
         $arm();
@@ -2018,7 +2060,7 @@ function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed =
                 ps_query("UPDATE product_bag_match SET state = 'superseded', decided_at = NOW() WHERE ref = ? AND state = 'open'",
                          ['i', $match_ref]);
             }
-            $in_flight = false;
+            pr_bag_accept_track(null);
             return $check['status'];
         }
         $plan = $check['plan'];
@@ -2027,6 +2069,7 @@ function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed =
             ? array_values(array_diff(pr_nodes_to_apply($name_node), pr_resource_field_nodes($resource, pr_product_field()))) : [];
         $colorway_missing = $plan['add_colorway']
             ? array_values(array_diff(pr_model_nodes_with_ancestors($colorway_node), pr_resource_field_nodes($resource, $cw_field))) : [];
+        pr_bag_accept_track(['match_ref' => $match_ref, 'resource' => $resource, 'name_missing' => $name_missing, 'colorway_missing' => $colorway_missing, 'auto' => $auto]);
         $arm();
         # A person's Accept names no column added after the tables first shipped (a web request must not, before
         # the CLI has added them); only the CLI's automatic write records its run.
@@ -2041,7 +2084,7 @@ function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed =
         }
         if (sql_affected_rows() !== 1) {
             db_rollback_transaction('pr_bag_accept');
-            $in_flight = false;
+            pr_bag_accept_track(null);
             return 'gone';
         }
         $note = sprintf(
@@ -2068,12 +2111,12 @@ function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed =
                    WHERE ref = ? AND state = 'applied' AND decided_by = ? AND decided_at IS NULL",
                  ['i', $match_ref, 'i', $user]);
         if (sql_affected_rows() !== 1) {
-            $in_flight = false;
+            pr_bag_accept_track(null);
             return pr_bag_accept_recover($match_ref, $resource, $name_missing, $colorway_missing, $auto);
         }
         $arm();
         db_end_transaction('pr_bag_accept');
-        $in_flight = false;
+        pr_bag_accept_track(null);
         if (!$auto && $name_missing !== [] && $name_node !== null) {
             try {
                 pr_write_accept_identity($resource, $name_node, '', pr_stored_region_count($resource) > 1 ? 'add' : 'keep');
@@ -2084,12 +2127,12 @@ function pr_bag_accept_match(int $match_ref, int $user, bool &$identity_failed =
         }
         return 'applied';
     } catch (Throwable $e) {
-        $in_flight = false;
+        pr_bag_accept_track(null);
         $arm();
         pr_bag_log('bag match ' . $match_ref . ' accept failed: ' . $e->getMessage());
         return pr_bag_accept_recover($match_ref, $resource, $name_missing, $colorway_missing, $auto);
     } finally {
-        $in_flight = false;
+        pr_bag_accept_track(null);
         if ($had_exception_flag) {
             $GLOBALS['use_error_exception'] = $exception_flag;
         } else {

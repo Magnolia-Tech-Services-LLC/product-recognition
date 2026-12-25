@@ -143,7 +143,8 @@ function pr_bag_print_match_summary(array $stats, string $indent = ''): void
     if ($auto === 'off') {
         printf("%s  auto-apply is OFF: suggestions only, a person's Accept writes the tags\n", $indent);
     } elseif ($auto === '' && (string)($stats['auto_run'] ?? '') === '') {
-        printf("%s  would auto-apply %d (dry run: nothing written, no run to undo)\n", $indent, (int)($stats['auto_applied'] ?? 0));
+        printf("%s  would auto-apply %d, left for review %d (dry run: nothing written, no run to undo)\n", $indent,
+               (int)($stats['auto_applied'] ?? 0), (int)($stats['auto_not_applied'] ?? 0));
     } elseif ($auto === '') {
         printf("%s  auto-applied %d, left for review %d (run %s; undo with --undo-bag-matches --run=%s)\n", $indent,
                (int)($stats['auto_applied'] ?? 0), (int)($stats['auto_not_applied'] ?? 0), $stats['auto_run'] ?? '', $stats['auto_run'] ?? '');
